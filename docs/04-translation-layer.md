@@ -10,6 +10,12 @@ with `pread`, and compressed input is fed to zlib in 16 KiB chunks. File
 descriptors for stored assets still point at the original APK. Boot jars,
 other engines and independent class loader files retain their mapped path.
 
+The Java launcher takes the package name from the same manifest read
+that selects the activity. The native host leaves the package override
+unset. This prevents a failed preliminary lookup from replacing the
+manifest package with a placeholder. Separate package and launcher
+queries also use the ZIP index without mapping the entire APK.
+
 Husk checks the base APK and its splits for ARM libraries. The directory
 in `ApplicationInfo.nativeLibraryDir` and the library paths in
 `/proc/self/maps` use `lib/arm64` for arm64-v8a or `lib/arm` for 32-bit ARM.

@@ -202,7 +202,7 @@ static bool pool_string(const uint8_t *pool, size_t pool_size, uint32_t index, c
 static bool manifest_launcher_activity(const char *apk, const char *package, char *out, size_t cap)
 {
     tl_zip z; char err[160];
-    if (!tl_zip_open(&z, apk, err, sizeof(err))) return false;
+    if (!tl_zip_open_index(&z, apk, err, sizeof(err))) return false;
     bool ok = false;
     const tl_zip_entry *e = tl_zip_find(&z, "AndroidManifest.xml");
     const uint8_t *data; size_t len; bool owned = false;
@@ -341,7 +341,7 @@ static void *launch_thread(void *arg)
         tl_audio_install();
         ok = tl_gm_start(&cfg) && tl_gm_run();
     } else if (A.engine == ENGINE_JAVA) {
-        tl_log_line("java: starting %s as %s, %dx%d (runtime %s)", A.apk, A.package, A.width, A.height, g_java_root);
+        tl_log_line("java: starting %s, %dx%d (runtime %s)", A.apk, A.width, A.height, g_java_root);
         ok = false;
         if (g_java_root[0]) {
             pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 64u << 20);
@@ -354,7 +354,7 @@ static void *launch_thread(void *arg)
             char fwres[1100];
             snprintf(fwres, sizeof(fwres), "%s/framework-res.apk", g_java_root);
             tl_javaapp_config cfg = {
-                .apk_path = A.apk, .data_dir = A.data, .package_name = A.package, .width = A.width, .height = A.height,
+                .apk_path = A.apk, .data_dir = A.data, .width = A.width, .height = A.height,
                 .density = g_java_density, .metal_layer = A.layer, .angle_egl = A.angle, .angle_gles = NULL,
                 .framework_res = fwres, .show_keyboard = g_java_host.keyboard, .set_clipboard = g_java_host.set_clipboard,
                 .get_clipboard = g_java_host.get_clipboard, .share = g_java_host.share, .set_orientation = g_java_host.orientation,
@@ -466,7 +466,7 @@ static bool launch(int engine, const char *apk, const char *data_dir, void *meta
     snprintf(A.angle, sizeof(A.angle), "%s", angle_dylib);
     snprintf(A.ca, sizeof(A.ca), "%s", ca_bundle ? ca_bundle : "");
     A.layer = metal_layer; A.width = width; A.height = height;
-    if (!husk_unity_package_name(apk, A.package, sizeof(A.package))) snprintf(A.package, sizeof(A.package), "%s", engine == ENGINE_GAMEACTIVITY ? "com.mojang.minecraftpe" : engine == ENGINE_GTA ? "com.rockstargames.gtasa" : engine == ENGINE_UE4 ? "com.epicgames.ue4" : engine == ENGINE_SDL ? "com.sdl.game" : engine == ENGINE_COCOS ? "com.cocos.game" : engine == ENGINE_GODOT ? "com.godot.game" : engine == ENGINE_FLUTTER ? "com.flutter.app" : engine == ENGINE_GAMEMAKER ? "com.company.game" : engine == ENGINE_JAVA ? "com.java.app" : "com.unity.game");
+    if (engine != ENGINE_JAVA && !husk_unity_package_name(apk, A.package, sizeof(A.package))) snprintf(A.package, sizeof(A.package), "%s", engine == ENGINE_GAMEACTIVITY ? "com.mojang.minecraftpe" : engine == ENGINE_GTA ? "com.rockstargames.gtasa" : engine == ENGINE_UE4 ? "com.epicgames.ue4" : engine == ENGINE_SDL ? "com.sdl.game" : engine == ENGINE_COCOS ? "com.cocos.game" : engine == ENGINE_GODOT ? "com.godot.game" : engine == ENGINE_FLUTTER ? "com.flutter.app" : engine == ENGINE_GAMEMAKER ? "com.company.game" : "com.unity.game");
     pthread_attr_t at;
     pthread_attr_init(&at);
     pthread_attr_setstacksize(&at, 4u << 20);
@@ -745,7 +745,7 @@ bool husk_unity_package_name(const char *apk, char *out, unsigned long out_len)
 {
     tl_zip z;
     char err[160];
-    if (!tl_zip_open(&z, apk, err, sizeof(err))) return false;
+    if (!tl_zip_open_index(&z, apk, err, sizeof(err))) return false;
     bool ok = false;
     const tl_zip_entry *e = tl_zip_find(&z, "AndroidManifest.xml");
     const uint8_t *data; size_t len; bool owned = false;

@@ -1231,6 +1231,7 @@ bool tl_javaapp_start(const tl_javaapp_config *cfg)
     snprintf(A.fwres, sizeof(A.fwres), "%s", cfg->framework_res ? cfg->framework_res : "");
     for (int i = 0; i < 4; i++) A.insets[i] = cfg->insets[i];
     mkdir(A.data, 0755); mkdir(A.ext, 0755);
+    A.pkg[0] = 0;
     if (!tl_javaapp_manifest(cfg->apk_path, A.pkg, sizeof(A.pkg), A.activity, sizeof(A.activity), A.application, sizeof(A.application))) {
         /* a feature split can declare the launcher (Chromium's: the "chrome" split has the Main alias) */
         const char *tl_ld_queued_split(int i);
