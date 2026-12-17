@@ -366,6 +366,10 @@ continues to block outside touches. Applying a floating window's theme
 preserves an explicit dim amount and an explicit choice to clear
 `FLAG_DIM_BEHIND`.
 
+The GL thread starts the renderer after the surface is created. Some
+renderers read the dimensions set by `onSizeChanged` only once, during
+`onSurfaceCreated`. Starting on attachment can give them a zero viewport.
+
 An `AnimationSet` notifies its listener when the first child starts
 and when the last child ends. Dialogs can dismiss themselves from
 the end callback. The final frame still uses the animation transform,
@@ -373,6 +377,6 @@ so an outgoing view stays transparent at the end of a fade.
 
 Run `tests/translation-layer/run_single_task.sh` with JDK 17 to exercise
 both paths, repeated intents, activity records, window snapshots,
-floating window dim and touch behavior, exit animations and isolation of additional
-APK resources. The first draw of a dialog logs
+floating window dim and touch behavior, GL startup, exit animations
+and isolation of additional APK resources. The first draw of a dialog logs
 its class and bounds without recording any text from the window.

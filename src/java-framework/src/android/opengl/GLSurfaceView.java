@@ -35,7 +35,7 @@ public class GLSurfaceView extends android.view.SurfaceView implements android.v
     public void surfaceDestroyed(android.view.SurfaceHolder h) {}
     public void surfaceRedrawNeeded(android.view.SurfaceHolder h) { requestRender(); }
     public void surfaceRedrawNeededAsync(android.view.SurfaceHolder h, Runnable done) { requestRender(); done.run(); }
-    public void setRenderer(Renderer r) { renderer = r; if (isAttachedToWindow()) start(); }
+    public void setRenderer(Renderer r) { renderer = r; if (getHolder().getSurface().isValid()) start(); }
     public void setEGLContextClientVersion(int v) { version = v; versionSet = true; }
     public void setEGLConfigChooser(EGLConfigChooser c) {}
     public void setEGLConfigChooser(boolean depth) {}
@@ -53,7 +53,6 @@ public class GLSurfaceView extends android.view.SurfaceView implements android.v
     public void onPause() { paused = true; }
     public void onResume() { paused = false; dirty = true; }
     public void queueEvent(Runnable r) { synchronized (queue) { queue.add(r); } husk.Native.requestRender(); }
-    @Override protected void onAttachedToWindow() { super.onAttachedToWindow(); start(); }
     private void start() {
         if (renderer == null || started) return;
         started = true;

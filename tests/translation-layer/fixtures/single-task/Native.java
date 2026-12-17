@@ -2,6 +2,9 @@
 package husk;
 
 public final class Native {
+    public static int glStarts;
+    public static void startGL(Object view, Object renderer, int version) { glStarts++; }
+    public static void requestRender() {}
     public static float density() { return 2; }
     public static int screenWidth() { return 786; }
     public static int screenHeight() { return 1704; }

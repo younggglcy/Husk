@@ -9,10 +9,12 @@ import android.content.pm.ActivityInfo;
 import android.content.res.AssetManager;
 import android.content.res.Resources;
 import android.graphics.Canvas;
+import android.opengl.GLSurfaceView;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.TypedValue;
 import android.view.MotionEvent;
+import android.view.SurfaceView;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
@@ -25,8 +27,33 @@ import android.widget.FrameLayout;
 import java.lang.reflect.Field;
 import java.util.List;
 import java.util.Map;
+import javax.microedition.khronos.egl.EGLConfig;
+import javax.microedition.khronos.opengles.GL10;
 
 public final class SingleTaskTest {
+    private static void checkGLStartup(Game game, WindowManagerImpl manager) throws Exception {
+        GLSurfaceView.Renderer renderer = new GLSurfaceView.Renderer() {
+            public void onSurfaceCreated(GL10 gl, EGLConfig config) {}
+            public void onSurfaceChanged(GL10 gl, int w, int h) {}
+            public void onDrawFrame(GL10 gl) {}
+        };
+        java.lang.reflect.Method sizeChanged = SurfaceView.class.getDeclaredMethod("sizeChanged");
+        sizeChanged.setAccessible(true);
+        for (boolean late : new boolean[]{false, true}) {
+            int before = Native.glStarts;
+            GLSurfaceView view = new GLSurfaceView(game);
+            if (!late) view.setRenderer(renderer);
+            manager.addView(view, new WindowManager.LayoutParams());
+            assert Native.glStarts == before : "renderer started before surface layout";
+            view.layout(0, 0, 786, 1704);
+            sizeChanged.invoke(view);
+            if (late) view.setRenderer(renderer);
+            assert Native.glStarts == before + 1;
+            assert view.huskTakeResize() == (786L << 32 | 1704L);
+            manager.removeViewImmediate(view);
+        }
+    }
+
     private static void checkExitAnimation() {
         AnimationSet set = new AnimationSet(true);
         StringBuilder events = new StringBuilder();
@@ -176,6 +203,7 @@ public final class SingleTaskTest {
         game.huskPause();
         assert paused.getBoolean(record);
         WindowManagerImpl manager = new WindowManagerImpl(game);
+        checkGLStartup(game, manager);
         Object global = field(WindowManagerImpl.class, "mGlobal").get(manager);
         Field views = field(global.getClass(), "mViews");
         TouchView root = new TouchView(game);
