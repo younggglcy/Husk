@@ -56,6 +56,8 @@ void tl_ld_interpose(const char *name, void *fn);
 /* Whether one of the APKs carries this arm64 library (an engine is told by the libraries it ships). */
 bool tl_ld_has_lib(const char *name);
 bool tl_ld_is_arm32(const tl_lib *lib);
+const char *tl_ld_apk_isa(void);
+const char *tl_ld_lib_apk(const char *name, const char **dir);
 int tl_ld_apk_libs(void (*cb)(const char *name, uint64_t size, void *user), void *user);
 
 /*

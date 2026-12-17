@@ -11,8 +11,7 @@ int main(int argc, char **argv)
     tl_zip mapped, indexed;
     char err[256];
     assert(tl_zip_open(&mapped, argv[1], err, sizeof(err)));
-    assert(tl_zip_open(&indexed, argv[1], err, sizeof(err)));
-    tl_zip_unmap(&indexed);
+    assert(tl_zip_open_index(&indexed, argv[1], err, sizeof(err)));
     assert(!indexed.map && mapped.count == indexed.count);
     size_t stored = 0, deflated = 0;
     for (size_t i = 0; i < indexed.count; i++) {

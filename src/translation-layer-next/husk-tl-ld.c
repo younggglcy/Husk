@@ -219,11 +219,10 @@ static bool add_one(const char *path, bool keep_mapping)
     if (tl_ld_apk_for_path(path)) return true;
     if (G.napks >= TL_LD_MAX_APKS) return false;
     char err[160];
-    if (!tl_zip_open(&G.apks[G.napks], path, err, sizeof(err))) {
+    if (!(keep_mapping ? tl_zip_open : tl_zip_open_index)(&G.apks[G.napks], path, err, sizeof(err))) {
         tl_log_line("ld: cannot open %s: %s", path, err);
         return false;
     }
-    if (!keep_mapping) tl_zip_unmap(&G.apks[G.napks]);
     snprintf(g_apk_paths[G.napks], sizeof(g_apk_paths[0]), "%s", path);
     G.napks++;
     return true;
@@ -275,6 +274,17 @@ static bool lib_zip_name(const char *nm, size_t l, const char *dir, const char *
     return true;
 }
 
+const char *tl_ld_apk_isa(void)
+{
+    for (size_t d = 0; d < sizeof(k_lib_dirs) / sizeof(*k_lib_dirs); d++)
+        for (int i = 0; i < G.napks; i++)
+            for (size_t k = 0; k < G.apks[i].count; k++) {
+                const char *name = G.apks[i].entries[k].name;
+                if (lib_zip_name(name, strlen(name), k_lib_dirs[d], NULL)) return d == 0 ? "arm64" : "arm";
+            }
+    return NULL;
+}
+
 /* Every ARM library the APKs carry, by file name and size. arm64 first, then 32-bit names the APK did not already list. */
 int tl_ld_apk_libs(void (*cb)(const char *name, uint64_t size, void *user), void *user)
 {
@@ -296,12 +306,15 @@ int tl_ld_apk_libs(void (*cb)(const char *name, uint64_t size, void *user), void
 }
 
 /* The APK (base or split) whose lib/<abi>/ carries a library, or NULL. */
-const char *tl_ld_lib_apk(const char *name)
+const char *tl_ld_lib_apk(const char *name, const char **dir)
 {
     char entry[200];
     for (int d = 0; d < 3; d++) {
         snprintf(entry, sizeof(entry), "%s%s", k_lib_dirs[d], name);
-        for (int i = 0; i < G.napks; i++) if (tl_zip_find(&G.apks[i], entry)) return g_apk_paths[i];
+        for (int i = 0; i < G.napks; i++) if (tl_zip_find(&G.apks[i], entry)) {
+            *dir = k_lib_dirs[d];
+            return g_apk_paths[i];
+        }
     }
     return NULL;
 }
@@ -2978,14 +2991,16 @@ static tl_lib *load_locked(const char *name, int depth, bool system)
     uint8_t *file; size_t flen;
     bool got = false;
     if (!system) {
-        /* the app's: its APKs, a path it names, the folders it unpacked libraries into; then the runtime's */
-        got = fetch_from_apks(base_name(name), &file, &flen);
-        if (!got && fetch_from_file(name, &file, &flen)) {
+        /* An explicit path from a class loader can name a different version
+           of a library bundled in the base APK. Empty stubs fall through. */
+        if (fetch_from_file(name, &file, &flen)) {
             got = true;
+            tl_log_line("ld: explicit library %s (%zu bytes)", base_name(name), flen);
             /* a library the app unpacked itself (SoLoader's Superpack, an update): what it needs is next to it */
             char dir[1024]; snprintf(dir, sizeof(dir), "%s", name);
             char *sl = strrchr(dir, '/'); if (sl && sl != dir) { *sl = 0; add_search_dir(dir, true); }
         }
+        if (!got) got = fetch_from_apks(base_name(name), &file, &flen);
         if (!got) got = fetch_from_dirs(name, true, &file, &flen);
         if (!got && (L = find_loaded_ns(name, NS_SYSTEM))) return L;
     }

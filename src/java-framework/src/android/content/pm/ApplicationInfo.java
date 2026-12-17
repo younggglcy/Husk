@@ -61,7 +61,7 @@ public class ApplicationInfo extends PackageItemInfo implements android.os.Parce
                 a.splitNames = n2; a.splitSourceDirs = d2;
                 a.splitPublicSourceDirs = a.splitSourceDirs.clone();
             }
-            a.nativeLibraryDir = a.dataDir + "/lib";
+            a.nativeLibraryDir = husk.Native.nativeLibraryDir();
             a.className = husk.Manifest.applicationClass;
             a.name = husk.Manifest.applicationClass;
             a.theme = husk.Manifest.appTheme; a.labelRes = husk.Manifest.appLabel; a.icon = husk.Manifest.appIcon;

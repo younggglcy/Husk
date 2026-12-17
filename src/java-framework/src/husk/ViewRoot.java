@@ -26,6 +26,7 @@ public final class ViewRoot implements ViewParent {
     WindowManager.LayoutParams mLp;
     private int mX, mY, mW, mH;
     private boolean mDumpTimer;
+    private boolean mLoggedDialog;
     private boolean mLayoutRequested = true, mFirst = true, mRemoved, mHasFocus = true, mInLayout, mInsetsDirty = true;
     private View mFocused;
     private final ViewTreeObserver mObserver = new ViewTreeObserver();
@@ -56,6 +57,7 @@ public final class ViewRoot implements ViewParent {
         if (under) for (int i = at + 1; i < sRoots.size(); i++) if (sRoots.get(i).focusable()) { r.mHasFocus = false; break; }
         if (v.getLayoutParams() == null) v.setLayoutParams(r.mLp);
         r.attach();
+        WindowManagerGlobal.huskWindowsChanged();
         android.webkit.WebView.huskWindowsChanged();
         if (r.mHasFocus) for (ViewRoot o : sRoots) if (o != r && o.mHasFocus && r.focusable()) { o.mHasFocus = false; o.mView.dispatchWindowFocusChanged(false); o.mObserver.huskWindowFocus(false); }
         scheduleFrame();
@@ -115,6 +117,7 @@ public final class ViewRoot implements ViewParent {
         mRemoved = true;
         boolean hadFocus = mHasFocus;
         sRoots.remove(this);
+        WindowManagerGlobal.huskWindowsChanged();
         if (sTouchTarget == this) sTouchTarget = null;
         mView.huskDetach();
         android.webkit.WebView.huskWindowsChanged();
@@ -332,6 +335,13 @@ public final class ViewRoot implements ViewParent {
             drew = true;
             try {
                 r.mView.draw(sCanvas);
+                if (!r.mLoggedDialog && r.mView instanceof DecorView) {
+                    r.mLoggedDialog = true;
+                    Window.Callback owner = ((DecorView) r.mView).getWindowHusk().getCallback();
+                    if (owner instanceof android.app.Dialog)
+                        android.util.Log.d("ViewRoot", "drew dialog " + owner.getClass().getName() + " at "
+                                + r.mX + "," + r.mY + " size " + r.mW + "x" + r.mH);
+                }
             } catch (RuntimeException e) {
                 android.util.Log.e("ViewRoot", "drawing the window threw", e);
             }

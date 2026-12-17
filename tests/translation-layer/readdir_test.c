@@ -9,7 +9,7 @@ int tl_errno_to_guest(int e) { return e; }
 
 static tl_zip linker_zip;
 const tl_zip *tl_ld_apk_for_path(const char *p) { return !strcmp(p, "/linked.apk") ? &linker_zip : NULL; }
-const char *tl_ld_lib_apk(const char *name) { (void)name; return NULL; }
+const char *tl_ld_lib_apk(const char *name, const char **dir) { (void)name; (void)dir; return NULL; }
 
 static void check_jar(const char *path)
 {
@@ -35,6 +35,12 @@ static void check_jar(const char *path)
 
 int main(int argc, char **argv)
 {
+    assert(!strcmp(lib_leaf("/app/lib/arm64/liba.so", "/app"), "liba.so"));
+    assert(!strcmp(lib_leaf("/app/lib/arm/libb.so", "/app"), "libb.so"));
+    assert(!strcmp(lib_leaf("/app/lib/libc.so", "/app"), "libc.so"));
+    assert(!lib_leaf("/app/lib/arm64/subdir/liba.so", "/app"));
+    assert(!lib_leaf("/app/lib/../liba.so", "/app"));
+    assert(!lib_leaf("/app2/lib/liba.so", "/app"));
     for (int i = 1; i < argc; ++i) check_jar(argv[i]);
     char *names[] = { "one", "two" };
     uint8_t types[] = { DT_DIR, DT_REG };

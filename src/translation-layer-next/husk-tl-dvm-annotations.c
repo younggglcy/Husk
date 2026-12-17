@@ -59,14 +59,6 @@ static tl_jclass *class_by_desc(const char *d)
     tl_jclass *c = dvm_class_named(n);
     return c ? c : (d[0] == '[' ? tl_jni_class(n) : NULL);
 }
-static void desc_of_class(tl_jclass *jc, char *out, size_t n)
-{
-    dvm_class *c = dvm_class_of(jc);
-    if (c && c->prim) snprintf(out, n, "%c", c->prim);
-    else if (jc->name[0] == '[') snprintf(out, n, "%s", jc->name);
-    else snprintf(out, n, "L%s;", jc->name);
-}
-
 /* ---- the annotations directory */
 
 static const uint8_t *directory(dvm_class *c)
@@ -273,7 +265,7 @@ static jobj *make_annotation(dvm_dex *d, const uint8_t **pp)
     const uint8_t *p = *pp;
     const char *desc = dvm_dex_type(d, uleb(&p));
     uint32_t n = uleb(&p);
-    tl_jclass *ac = class_by_desc(desc);
+    tl_jclass *ac = dvm_class_for_type(d, desc);
     dvm_class *adc = dvm_class_of(ac);
     tl_jclass *mc = dvm_class_named("libcore/reflect/AnnotationMember");
     dvm_method *mctor = mc ? dvm_find_method(dvm_class_of(mc), "<init>", "(Ljava/lang/String;Ljava/lang/Object;Ljava/lang/Class;Ljava/lang/reflect/Method;)V", false) : NULL;
@@ -336,22 +328,27 @@ static jobj *all_runtime(dvm_dex *d, const uint8_t *set)
     arr->oarr.len = k;
     return arr;
 }
+/* Match the annotation class as resolved by the annotated DEX. Identical
+ * descriptors can belong to different run-time class loaders. */
+static const uint8_t *runtime_item(dvm_dex *d, const uint8_t *set, jobj *type)
+{
+    if (!set || !type || type->kind != TL_K_CLASS) return NULL;
+    dvm_class *c = dvm_class_of(type->klass.jc);
+    if (!c || !c->dex || c->def >= c->dex->ncls) return NULL;
+    const char *desc = dvm_dex_type(c->dex, rd32(c->dex->b + c->dex->cls_off + 32 * c->def));
+    const uint8_t *item = find_item(d, set, desc, VIS_RUNTIME);
+    return item && dvm_class_for_type(d, desc) == type->klass.jc ? item : NULL;
+}
 static jobj *one_runtime(dvm_dex *d, const uint8_t *set, jobj *type)
 {
-    if (!set || !type) return NULL;
-    char desc[420];
-    desc_of_class(type->klass.jc, desc, sizeof(desc));
-    const uint8_t *item = find_item(d, set, desc, VIS_RUNTIME);
+    const uint8_t *item = runtime_item(d, set, type);
     if (!item) return NULL;
     const uint8_t *p = item + 1;
     return make_annotation(d, &p);
 }
 static bool has_runtime(dvm_dex *d, const uint8_t *set, jobj *type)
 {
-    if (!set || !type) return false;
-    char desc[420];
-    desc_of_class(type->klass.jc, desc, sizeof(desc));
-    return find_item(d, set, desc, VIS_RUNTIME) != NULL;
+    return runtime_item(d, set, type) != NULL;
 }
 
 /* A system annotation's element: positions *pp at its encoded value. */

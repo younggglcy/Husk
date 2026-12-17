@@ -61,6 +61,7 @@ const char *tl_ld_main_apk(void);
  * to learn about the device are synthesised into unlinked temporary files.
  */
 static char g_data_dir[512];
+static char g_native_lib_dir[544] = "/tmp/lib";
 /* New files a game never finished, because Husk was ended while it wrote them (tl_atomic_open): the old files beside them are whole. */
 static void drop_unfinished(const char *dir, int depth)
 {
@@ -80,9 +81,22 @@ static void drop_unfinished(const char *dir, int depth)
 void tl_set_data_dir(const char *dir)
 {
     snprintf(g_data_dir, sizeof(g_data_dir), "%s", dir ? dir : "");
+    snprintf(g_native_lib_dir, sizeof(g_native_lib_dir), "%s/lib", g_data_dir[0] ? g_data_dir : "/tmp");
     if (g_data_dir[0]) drop_unfinished(g_data_dir, 0);
 }
 const char *tl_data_dir(void) { return g_data_dir[0] ? g_data_dir : "/tmp"; }
+const char *tl_native_lib_dir(void) { return g_native_lib_dir; }
+
+void tl_prepare_native_lib_dir(const char *isa)
+{
+    mkdir(g_native_lib_dir, 0755);
+    if (!isa) return;
+    char path[sizeof(g_native_lib_dir)];
+    snprintf(path, sizeof(path), "%s/lib/%s", tl_data_dir(), isa);
+    struct stat st;
+    if (mkdir(path, 0755) == 0 || (errno == EEXIST && lstat(path, &st) == 0 && S_ISDIR(st.st_mode)))
+        snprintf(g_native_lib_dir, sizeof(g_native_lib_dir), "%s", path);
+}
 
 /* A file holding `content`, already unlinked. Where it can be made depends on the host: iOS gives an app no /tmp. */
 static int synth_file_n(const void *content, size_t n);
@@ -132,8 +146,7 @@ static const char *synth_content(const char *path, char *buf, size_t n)
     }
     if (!strcmp(path, "/proc/self/maps") || (!strncmp(path, "/proc/", 6) && strstr(path, "/maps") && !strcmp(strstr(path, "/maps"), "/maps"))) {
         size_t tl_ld_maps(char *buf, size_t n, const char *libdir);
-        char dir[1024]; snprintf(dir, sizeof(dir), "%s/lib", tl_data_dir());
-        tl_ld_maps(buf, n, dir);
+        tl_ld_maps(buf, n, tl_native_lib_dir());
         return buf;
     }
     if (!strcmp(path, "/proc/self/status")) {
@@ -370,8 +383,7 @@ static const tl_zip *jar_index_locked(const char *path)
     if (strcmp(g_jar_apk, path)) {
         if (g_jar_apk[0]) tl_zip_close(&g_jar_zip);
         g_jar_apk[0] = 0;
-        if (!tl_zip_open(&g_jar_zip, path, NULL, 0)) return NULL;
-        tl_zip_unmap(&g_jar_zip);
+        if (!tl_zip_open_index(&g_jar_zip, path, NULL, 0)) return NULL;
         snprintf(g_jar_apk, sizeof(g_jar_apk), "%s", path);
     }
     return &g_jar_zip;
@@ -380,23 +392,30 @@ static const tl_zip *jar_index_locked(const char *path)
 static bool jar_lookup(const char *p, jar_entry *out);
 /* The native library folder holds an empty stand-in for each library the APKs carry (so File.exists() and findLibrary() find
  * them); opened or looked at, one is the APK's entry -- Unity copies its symbol file (libil2cpp.usym.so) out of there. */
+static const char *lib_leaf(const char *path, const char *data)
+{
+    size_t n = strlen(data);
+    if (!n || strncmp(path, data, n) || strncmp(path + n, "/lib/", 5)) return NULL;
+    const char *name = path + n + 5;
+    if (!strncmp(name, "arm64/", 6)) name += 6;
+    else if (!strncmp(name, "arm/", 4)) name += 4;
+    size_t len = strlen(name);
+    return len > 3 && !strchr(name, '/') && !strcmp(name + len - 3, ".so") ? name : NULL;
+}
+
 static bool lib_standin(const char *p, jar_entry *out)
 {
     const char *dd = tl_data_dir();
     /* iOS names the app's container both /var/mobile/... and /private/var/mobile/... (realpath, Qt's plugin scan): either is it */
     if (dd && !strncmp(p, "/private/var/", 13) && !strncmp(dd, "/var/", 5)) p += 8;
     else if (dd && !strncmp(p, "/var/", 5) && !strncmp(dd, "/private/var/", 13)) dd += 8;
-    size_t dl = dd ? strlen(dd) : 0;
-    if (!dl || strncmp(p, dd, dl) || strncmp(p + dl, "/lib/", 5) || strchr(p + dl + 5, '/')) return false;
-    const char *name = p + dl + 5;
-    size_t nl = strlen(name);
-    if (nl < 4 || strcmp(name + nl - 3, ".so")) return false;
+    const char *name = lib_leaf(p, dd);
+    if (!name) return false;
     struct stat st;
     if (stat(p, &st) != 0 || st.st_size != 0) return false;
-    const char *tl_ld_lib_apk(const char *name);
-    const char *apk = tl_ld_lib_apk(name);
+    const char *dir, *apk = tl_ld_lib_apk(name, &dir);
     if (!apk) return false;
-    char jar[1400]; snprintf(jar, sizeof(jar), "jar:file://%s!/lib/arm64-v8a/%s", apk, name);
+    char jar[1400]; snprintf(jar, sizeof(jar), "jar:file://%s!/%s%s", apk, dir, name);
     return jar_lookup(jar, out) && out->found;
 }
 static bool jar_lookup(const char *p, jar_entry *out)
@@ -572,12 +591,11 @@ static void fill_lib_standin(const char *real)
     const char *data = tl_data_dir();
     if (strcmp(given, data)) { snprintf(given, sizeof(given), "%s", data); if (!realpath(data, canon)) canon[0] = 0; }
     if (canon[0] && !strncmp(real, canon, strlen(canon)) && strncmp(real, data, strlen(data))) data = canon;
-    size_t dl = strlen(data); const char *nm = strrchr(real, '/');
+    const char *name = lib_leaf(real, data);
     struct stat lst;
-    if (nm && !strncmp(real, data, dl) && !strncmp(real + dl, "/lib/", 5) && real + dl + 4 == nm && strlen(nm) > 4
-        && !strcmp(nm + strlen(nm) - 3, ".so") && stat(real, &lst) == 0 && lst.st_size == 0) {
+    if (name && stat(real, &lst) == 0 && lst.st_size == 0) {
         bool tl_ld_has_lib(const char *name); bool tl_ld_extract_lib(const char *name, const char *dest);
-        if (tl_ld_has_lib(nm + 1)) tl_ld_extract_lib(nm + 1, real);
+        if (tl_ld_has_lib(name)) tl_ld_extract_lib(name, real);
     }
 }
 /* The same for a name relative to a directory descriptor. */

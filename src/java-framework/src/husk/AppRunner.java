@@ -30,6 +30,7 @@ public final class AppRunner {
     /** Another APK is about to start: forget this app's activities, loader and factory. */
     public static void resetSession() {
         sStack.clear();
+        android.app.ActivityThread.huskClearActivities();
         sApp = null;
         sHandler = null;
         down = 0;
@@ -201,6 +202,7 @@ public final class AppRunner {
         a.huskAttach(base, sApp, intent, info, caller, request);
         if (prev != null && prev.isResumedHusk()) prev.huskPause();
         sStack.add(a);
+        android.app.ActivityThread.huskTrackActivity(a);
         a.huskCreate(null);
         if (!a.isFinishing()) { a.huskStart(); a.huskResume(); }
         if (prev != null && !a.isFinishing()) {

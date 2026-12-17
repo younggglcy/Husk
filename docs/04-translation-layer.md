@@ -2,12 +2,31 @@
 
 ## Loading Java apps
 
-For Java apps the linker indexes each APK, then releases the whole-file
-mapping before starting the runtime threads. Dalvik reuses that index for
+For Java apps the manifest reader and the linker index each APK with
+`pread` and a sliding buffer of at most 131,116 bytes. This avoids reserving
+a contiguous address range for the entire APK at launch. Dalvik reuses the linker's index for
 `classes*.dex` and owns the resulting bytes. Stored files are read directly
 with `pread`, and compressed input is fed to zlib in 16 KiB chunks. File
 descriptors for stored assets still point at the original APK. Boot jars,
 other engines and independent class loader files retain their mapped path.
+
+Husk checks the base APK and its splits for ARM libraries. The directory
+in `ApplicationInfo.nativeLibraryDir` and the library paths in
+`/proc/self/maps` use `lib/arm64` for arm64-v8a or `lib/arm` for 32-bit ARM.
+Apps without ARM libraries keep the plain `lib` directory. A library stub
+resolves to the matching ABI entry in the APK that supplies it.
+
+For a DEX opened at run time, `System.loadLibrary` asks the caller's class
+loader for a path. On first load an explicit file takes precedence over an
+APK entry of the same name. The linker still reuses already loaded libraries
+by name. JNI export names come from the original DEX class descriptor.
+Reflection resolves field types, object arrays and runtime annotations
+in the declaring DEX's namespace.
+
+An `AssetManager` with an added APK can supply its own resources and
+layouts, even when the host app uses the same resource IDs. Resource
+tables and asset streams belong to that manager. The framework table
+remains shared. File descriptor access still uses the installed APKs.
 
 The `jar:file:` handlers for stat, directory listing and extraction reuse the
 linker's index. For a separate archive the cache holds an index and a file
@@ -20,7 +39,8 @@ render and Java worker threads start with 32, 16 and 4 MiB stacks. On
 other devices the defaults remain 256, 64 and 32 MiB. Dalvik checks the
 actual stack size on each thread. The interpreter reserves an OutOfMemoryError at
 startup so a failed new-instance or new-array can raise it without
-allocating another exception.
+allocating another exception. The first four JNI allocation failures
+report the requested size and up to ten Java frames.
 
 Resource lookups index only the requested type within a package. Each
 type's map keeps both dotted names and their underscore aliases. Merging
@@ -46,8 +66,8 @@ When multiple runtime DEX files define the same class, reflective lookups
 check the requested loader's namespace before the global class table.
 
 Run the allocation, directory and bitmap tests on an Apple Silicon Mac from
-the repository root. Pass a ZIP or APK to also compare reads before and
-after unmapping the archive.
+the repository root. Pass a ZIP or APK to compare mapped reads with
+reads from the file descriptor, including the central directory.
 
 ~~~sh
 sh tests/translation-layer/run_java_host.sh /path/to/example.apk
@@ -328,5 +348,14 @@ starts an existing `singleTask` activity, Husk closes the screens above it
 and delivers the intent to `onNewIntent`. The original activity and its
 renderer stay together. A stopped activity restarts before delivery, while
 a paused activity can resume without a second `onStart`.
+
+Libraries that discover the foreground activity by reflection can read
+`ActivityThread.mActivities`. Each record follows the activity's paused
+state until destruction. `WindowManagerImpl.mGlobal.mViews` publishes
+a snapshot of the attached root views in drawing order when a window
+opens or closes. These windows stay inside the game.
+
 Run `tests/translation-layer/run_single_task.sh` with JDK 17 to exercise
-both paths and a second intent while the game is already on top.
+both paths, repeated intents, activity records, window snapshots and
+isolation of additional APK resources. The first draw of a dialog logs
+its class and bounds without recording any text from the window.

@@ -18,7 +18,6 @@ public class Resources {
         public NotFoundException() {} public NotFoundException(String s) { super(s); } public NotFoundException(String s, Exception e) { super(s, e); }
     }
 
-    // ---- the tables, shared by every Resources of the app
     static ResTable sApp, sFramework;
     static final Object sLock = new Object();
     private static Resources sSystem;
@@ -75,7 +74,11 @@ public class Resources {
         }
     }
     private static byte[] emptyTable() { return new byte[] { 2, 0, 12, 0, 12, 0, 0, 0, 0, 0, 0, 0 }; }
-    static ResTable table(int id) { return ((id >>> 24) == 1) ? sFramework : sApp; }
+    ResTable table(int id) {
+        if ((id >>> 24) == 1) return sFramework;
+        ResTable local = mAssets != null ? mAssets.huskTable() : null;
+        return local != null ? local : sApp;
+    }
 
     public static Resources getSystem() { synchronized (sLock) { if (sSystem == null) sSystem = new Resources(new AssetManager()); return sSystem; } }
     public final AssetManager getAssets() { return mAssets; }
@@ -170,12 +173,12 @@ public class Resources {
         if (type == null) return 0;
         try { return Integer.parseInt(n); } catch (NumberFormatException e) {}
         if ("android".equals(pkg)) return sFramework.identifier("android", type, n);
-        int id = sApp.identifier(null, type, n);
+        int id = table(0).identifier(null, type, n);
         if (id == 0 && (pkg == null || "android".equals(pkg))) id = sFramework.identifier("android", type, n);
         return id;
     }
     public String getResourceName(int id) { String t = getResourceTypeName(id), e = getResourceEntryName(id); return getResourcePackageName(id) + ":" + t + "/" + e; }
-    public String getResourcePackageName(int id) { ResTable.Package p = table(id).pkg(id); if (p == null) throw new NotFoundException("Unable to find resource ID #0x" + Integer.toHexString(id)); return (id >>> 24) == 0x7f ? husk.Native.packageName() : p.name; }
+    public String getResourcePackageName(int id) { ResTable t = table(id); ResTable.Package p = t.pkg(id); if (p == null) throw new NotFoundException("Unable to find resource ID #0x" + Integer.toHexString(id)); return t == sApp && (id >>> 24) == 0x7f ? husk.Native.packageName() : p.name; }
     public String getResourceTypeName(int id) { String s = table(id).typeName(id); if (s == null) throw new NotFoundException("Unable to find resource ID #0x" + Integer.toHexString(id)); return s; }
     public String getResourceEntryName(int id) { String s = table(id).keyName(id, mCfg); if (s == null) throw new NotFoundException("Unable to find resource ID #0x" + Integer.toHexString(id)); return s; }
 
@@ -340,6 +343,10 @@ public class Resources {
     // ---- files
     /** The bytes of a file in the APK that holds resource id (res/...). */
     public byte[] huskFile(String path, int id) {
+        if ((id >>> 24) != 1 && mAssets != null) {
+            byte[] local = mAssets.huskFile(path);
+            if (local != null) return local;
+        }
         byte[] d = husk.Native.readApkFile((id >>> 24) == 1 ? 1 : 0, path);
         if (d == null && (id >>> 24) != 1) {
             // a split APK may hold it

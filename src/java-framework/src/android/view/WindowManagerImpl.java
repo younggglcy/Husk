@@ -5,6 +5,7 @@ import android.content.Context;
 /** Windows on the one screen: each added view gets a husk.ViewRoot, drawn in the order added, the last on top. */
 public final class WindowManagerImpl implements WindowManager {
     private static final Display sDisplay = new Display();
+    private final WindowManagerGlobal mGlobal = WindowManagerGlobal.getInstance();
     private final Context mContext;
     public WindowManagerImpl() { this(null); }
     public WindowManagerImpl(Context c) { mContext = c; }

@@ -32,6 +32,9 @@ typedef struct tl_bionic_entry {
     void *addr;
 } tl_bionic_entry;
 
+void tl_prepare_native_lib_dir(const char *isa);
+const char *tl_native_lib_dir(void);
+
 #define TL_DIRECT(fn)       { #fn, (void *)(fn) }
 #define TL_WRAP(name, impl) { name, (void *)(impl) }
 #define TL_DATA(name, ptr)  { name, (void *)(ptr) }

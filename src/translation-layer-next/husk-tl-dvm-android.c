@@ -267,6 +267,7 @@ NAT(N_assetFd)
 }
 NAT(N_assetLength) { (void)self; const tl_zip_entry *e = asset_find(tl_jni_string(a[0].l), NULL); *ret = J(e ? (int64_t)e->usize : -1); return true; }
 NAT(N_dataDir) { (void)self; (void)a; *ret = L(jstr(A.data)); return true; }
+NAT(N_nativeLibraryDir) { (void)self; (void)a; *ret = L(jstr(tl_native_lib_dir())); return true; }
 NAT(N_externalDir) { (void)self; (void)a; *ret = L(jstr(A.ext)); return true; }
 NAT(N_packageName) { (void)self; (void)a; *ret = L(jstr(A.pkg)); return true; }
 NAT(N_screenWidth) { (void)self; (void)a; *ret = I(A.cfg.width); return true; }
@@ -485,6 +486,7 @@ static const struct { const char *name, *sig; dvm_native_fn fn; } k_native[] = {
     { "assetFd", "(Ljava/lang/String;)J", N_assetFd },
     { "assetLength", "(Ljava/lang/String;)J", N_assetLength },
     { "dataDir", "()Ljava/lang/String;", N_dataDir },
+    { "nativeLibraryDir", "()Ljava/lang/String;", N_nativeLibraryDir },
     { "externalDir", "()Ljava/lang/String;", N_externalDir },
     { "packageName", "()Ljava/lang/String;", N_packageName },
     { "screenWidth", "()I", N_screenWidth },
@@ -1069,7 +1071,10 @@ static bool pool_str(const uint8_t *pool, size_t sz, uint32_t idx, char *out, si
 bool tl_javaapp_manifest(const char *apk, char *pkg, size_t pn, char *activity, size_t an, char *application, size_t apn)
 {
     tl_zip z; char err[160];
-    if (!tl_zip_open(&z, apk, err, sizeof(err))) return false;
+    if (!tl_zip_open_index(&z, apk, err, sizeof(err))) {
+        tl_log_line("javaapp: cannot index APK for manifest: %s", err);
+        return false;
+    }
     bool ok = false;
     const tl_zip_entry *e = tl_zip_find(&z, "AndroidManifest.xml");
     const uint8_t *d; size_t len; bool owned = false;
@@ -1247,7 +1252,8 @@ bool tl_javaapp_start(const tl_javaapp_config *cfg)
     setenv("EXTERNAL_STORAGE", "/sdcard", 0); setenv("ANDROID_ASSETS", "/system/app", 0); setenv("BOOTCLASSPATH", "", 0);
     if (!tl_ld_add_java_apk(cfg->apk_path)) return false;
     if (!tl_dvm_add_apk(cfg->apk_path)) return false;
-    { char lib[1100]; snprintf(lib, sizeof(lib), "%s/lib", A.data); mkdir(lib, 0755); tl_ld_apk_libs(stub_lib, lib); }
+    tl_prepare_native_lib_dir(tl_ld_apk_isa());
+    tl_ld_apk_libs(stub_lib, (void *)tl_native_lib_dir());
     bool limited = tl_mm_address_space_short();
     A.gl_thread_started = start_java_thread(&A.gl_thread, gl_main, "render", limited ? 16 : 64);
     if (!A.gl_thread_started) return false;

@@ -365,17 +365,31 @@ static bool class_missing(tl_jclass *jc)
 
 static bool throw_missing(tl_jclass *jc) { return dvm_throw("java/lang/NoClassDefFoundError", "Failed resolution of: L%s;", jc->name); }
 
+tl_jclass *dvm_class_for_type(dvm_dex *d, const char *desc)
+{
+    if (d && d->ns) {
+        const char *element = desc;
+        while (*element == '[') element++;
+        if (*element == 'L') {
+            char name[512], key[540];
+            desc_to_name(element, name, sizeof(name));
+            snprintf(key, sizeof(key), "%s@%d", name, d->ns);
+            if (cdef_find(key)) {
+                if (element == desc) return tl_jni_class(key);
+                char array[820];
+                int len = snprintf(array, sizeof(array), "%.*sL%s;", (int)(element - desc), desc, key);
+                if (len > 0 && (size_t)len < sizeof(array)) return tl_jni_class(array);
+            }
+        }
+    }
+    return class_for_desc(desc);
+}
+
 static tl_jclass *resolve_type(dvm_dex *d, uint32_t idx)
 {
     tl_jclass *c = __atomic_load_n(&d->tcache[idx], __ATOMIC_ACQUIRE);
     if (c) return c;
-    const char *desc = dex_type(d, idx);
-    if (d->ns && desc[0] == 'L') {
-        /* a run-time loader's code sees its own classes first */
-        char name[512], key[540]; desc_to_name(desc, name, sizeof(name)); snprintf(key, sizeof(key), "%s@%d", name, d->ns);
-        if (cdef_find(key)) c = tl_jni_class(key);
-    }
-    if (!c) c = class_for_desc(desc);
+    c = dvm_class_for_type(d, dex_type(d, idx));
     __atomic_store_n(&d->tcache[idx], c, __ATOMIC_RELEASE);
     return c;
 }
@@ -1129,7 +1143,17 @@ static void *find_jni(dvm_method *m)
     void *fn = tl_jni_native(m->cls->name, m->name, m->sig);
     if (!fn) {
         char cls[400], nm[200], sg[400], sym[1100];
-        mangle(m->cls->name, cls, sizeof(cls), false);
+        /* Namespace suffixes distinguish registrations, but exported JNI
+           symbols use the class name from the original DEX descriptor. */
+        const char *name = m->cls->name;
+        char declared[512];
+        dvm_dex *dex = m->cls->dex;
+        if (dex && dex->ns && m->cls->def < dex->ncls) {
+            const char *desc = dex_type(dex, rd32(dex->b + dex->cls_off + 32 * m->cls->def));
+            desc_to_name(desc, declared, sizeof(declared));
+            name = declared;
+        }
+        mangle(name, cls, sizeof(cls), false);
         mangle(m->name, nm, sizeof(nm), false);
         snprintf(sym, sizeof(sym), "Java_%s_%s", cls, nm);
         fn = tl_ld_sym(NULL, sym);
@@ -2119,7 +2143,20 @@ static bool hook_find_field(tl_jclass *jc, const char *name, const char *sig, bo
 }
 static uint32_t hook_slots(tl_jclass *jc) { dvm_class *c = dvm_class_of(jc); return c ? c->nslots : 0; }
 
-static const tl_dvm_hooks k_hooks = { hook_attach, hook_ensure_init, hook_find_method, hook_invoke, hook_find_field, hook_slots };
+static void hook_allocation_failed(size_t bytes)
+{
+    static unsigned reports;
+    if (__atomic_fetch_add(&reports, 1, __ATOMIC_RELAXED) >= 4) return;
+    void *fr[10]; uint32_t pcs[10];
+    int n = dvm_capture_frames(fr, pcs, 10);
+    tl_log_line("dvm: allocation failed (%zu bytes)", bytes);
+    for (int i = 0; i < n; i++) {
+        dvm_method *m = fr[i];
+        tl_log_line("dvm: allocation at %s.%s @%u", m->cls->name, m->name, pcs[i]);
+    }
+}
+
+static const tl_dvm_hooks k_hooks = { hook_attach, hook_ensure_init, hook_find_method, hook_invoke, hook_find_field, hook_slots, hook_allocation_failed };
 
 static bool g_running;
 

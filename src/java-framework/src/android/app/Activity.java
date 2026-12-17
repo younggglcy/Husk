@@ -24,6 +24,8 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     private CharSequence mTitle;
     private int mTitleColor;
     private boolean mFinished, mDestroyed, mResumed, mStarted, mCalled, mVisibleFromClient = true, mChangingConfigurations;
+    final android.os.IBinder mToken = new android.os.Binder();
+    final ActivityThread.ActivityClientRecord mRecord = new ActivityThread.ActivityClientRecord(this);
     private int mResultCode = RESULT_CANCELED;
     private Intent mResultData;
     private Activity mParent, mCaller;
@@ -104,6 +106,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         mCalled = false;
         onResume();
         mResumed = true;
+        mRecord.paused = false;
         fragmentHost(FragmentManager.HOST_RESUMED);
         onPostResume();
         each(c -> c.onActivityPostResumed(this));
@@ -112,7 +115,9 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     public final void huskPause() {
         each(c -> c.onActivityPrePaused(this));
         fragmentHost(FragmentManager.HOST_STARTED);            /* fragments pause before the activity, as performPause */
-        mResumed = false; onPause();
+        mResumed = false;
+        mRecord.paused = true;
+        onPause();
         each(c -> c.onActivityPostPaused(this));
         android.content.HuskSharedPreferences.flushAll();      /* as QueuedWork after onPause */
     }
@@ -127,6 +132,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         if (mWindow != null && mWindow.peekDecorView() != null) { husk.ViewRoot r = husk.ViewRoot.of(mWindow.peekDecorView()); if (r != null) r.remove(); }
     }
     public final void huskDestroy() {
+        ActivityThread.currentActivityThread().mActivities.remove(mToken);
         each(c -> c.onActivityPreDestroyed(this));
         fragmentHost(FragmentManager.HOST_NONE);
         mDestroyed = true; onDestroy();

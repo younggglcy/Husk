@@ -37,9 +37,10 @@ static uint32_t hash_str(const char *s) { uint32_t h = 2166136261u; while (*s) {
 
 static jobj *g_oom;
 
-static jobj *allocation_failed(jobj *partial)
+static jobj *allocation_failed(jobj *partial, size_t bytes)
 {
     free(partial);
+    if (tl_dvm && tl_dvm->allocation_failed) tl_dvm->allocation_failed(bytes);
     if (g_oom && !tl_jni_pending()) tl_jni_set_pending(g_oom);
     return NULL;
 }
@@ -47,7 +48,7 @@ static jobj *allocation_failed(jobj *partial)
 static jobj *obj_alloc(uint8_t kind, tl_jclass *cls)
 {
     jobj *o = calloc(1, sizeof(*o));
-    if (!o) return allocation_failed(NULL);
+    if (!o) return allocation_failed(NULL, sizeof(*o));
     o->refs = 1;
     o->kind = kind;
     o->cls = cls;
@@ -119,7 +120,7 @@ static tl_jclass *tl_jni_declare_linked(const char *name, const char *super)
             if (c) free(c->name);
             free(c);
             pthread_mutex_unlock(&g_lock);
-            allocation_failed(NULL);
+            allocation_failed(NULL, sizeof(*c));
             return NULL;
         }
         uint32_t h = hash_str(name) % NBUCKETS;
@@ -173,7 +174,7 @@ jobj *tl_jni_new_object(tl_jclass *cls)
         uint32_t n = tl_dvm->instance_slots(cls);
         if (n) {
             o->fields = calloc(n, sizeof(jvalue));
-            if (!o->fields) return allocation_failed(o);
+            if (!o->fields) return allocation_failed(o, n * sizeof(jvalue));
             o->nfields = n;
         }
     }
@@ -194,7 +195,7 @@ jobj *tl_jni_new_string(const char *utf8)
     jobj *o = obj_alloc(TL_K_STRING, tl_jni_class("java/lang/String"));
     if (!o) return NULL;
     o->str.utf8 = strdup(utf8 ? utf8 : "");
-    if (!o->str.utf8) return allocation_failed(o);
+    if (!o->str.utf8) return allocation_failed(o, utf8 ? strlen(utf8) + 1 : 1);
     return o;
 }
 
@@ -213,7 +214,7 @@ jobj *tl_jni_new_prim_array(char etype, uint32_t len)
     if (!o) return NULL;
     o->arr.esz = esz_of(etype); o->arr.etype = etype; o->arr.len = len;
     o->arr.data = calloc(len ? len : 1, o->arr.esz);
-    if (!o->arr.data) return allocation_failed(o);
+    if (!o->arr.data) return allocation_failed(o, (size_t)len * o->arr.esz);
     return o;
 }
 
@@ -225,7 +226,7 @@ jobj *tl_jni_new_obj_array(tl_jclass *elem, uint32_t len)
     if (!o) return NULL;
     o->oarr.len = len;
     o->oarr.v = calloc(len ? len : 1, sizeof(jobj *));
-    if (!o->oarr.v) return allocation_failed(o);
+    if (!o->oarr.v) return allocation_failed(o, (size_t)len * sizeof(jobj *));
     return o;
 }
 

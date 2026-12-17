@@ -976,7 +976,11 @@ NAT(Class_getNameNative)
 {
     (void)a;
     char buf[512]; dotted(self->klass.jc->name, buf, sizeof(buf));
-    char *at = strchr(buf, '@'); if (at) *at = 0;              /* a class in a run-time loader's own namespace (name@n) */
+    char *at = strrchr(buf, '@');
+    if (at) {
+        if (buf[0] == '[') *at++ = ';';
+        *at = 0;
+    }
     *ret = L(dvm_new_string_utf8(buf));
     return true;
 }
@@ -1083,11 +1087,7 @@ static jobj *make_field(dvm_field *f)
     if ((x = dvm_find_field(c, "dexFieldIndex", false))) s[x->slot] = I((int32_t)f->idx);
     if ((x = dvm_find_field(c, "offset", false))) s[x->slot] = I((int32_t)field_offset(f));
     if ((x = dvm_find_field(c, "type", false))) {
-        const char *t = f->type; char nm[400];
-        if (t[0] == 'L') snprintf(nm, sizeof(nm), "%.*s", (int)strlen(t) - 2, t + 1);
-        else if (t[0] == '[') snprintf(nm, sizeof(nm), "%s", t);
-        else snprintf(nm, sizeof(nm), "%s", t[0] == 'I' ? "int" : t[0] == 'J' ? "long" : t[0] == 'Z' ? "boolean" : t[0] == 'F' ? "float" : t[0] == 'D' ? "double" : t[0] == 'B' ? "byte" : t[0] == 'C' ? "char" : "short");
-        s[x->slot] = L(tl_jni_class(nm)->mirror);
+        s[x->slot] = L(dvm_class_for_type(f->cls->dex, f->type)->mirror);
     }
     o->native = f;
     return o;
@@ -2192,6 +2192,24 @@ NAT(System_loadLibrary)
     (void)self; (void)ret;
     const char *n = tl_jni_string(a[0].l);
     if (!n) return npe("libname");
+    /* Ask the calling DEX's loader for its private library before looking in the base APK. */
+    void *frames[2]; uint32_t pcs[2];
+    int depth = dvm_capture_frames(frames, pcs, 2);
+    for (int i = 0; i < depth; i++) {
+        dvm_method *caller = frames[i];
+        if (!strcmp(caller->cls->name, "java/lang/System")) continue;
+        jobj *loader = caller->cls->dex ? caller->cls->dex->loader : NULL;
+        if (!loader) break;
+        dvm_method *find = dvm_find_method(dvm_class_of(dvm_object_class(loader)), "findLibrary",
+                                           "(Ljava/lang/String;)Ljava/lang/String;", false);
+        if (!find) break;
+        jvalue path = {0};
+        if (!dvm_call(find, loader, a, &path)) return false;
+        const char *file = tl_jni_string(path.l);
+        if (!file) break;
+        if (!tl_dvm_load_library(file)) return dvm_throw("java/lang/UnsatisfiedLinkError", "dlopen failed for %s", n);
+        return !tl_jni_pending();
+    }
     char base[300]; snprintf(base, sizeof(base), "lib%s.so", n);
     if (!tl_dvm_load_library(base)) return dvm_throw("java/lang/UnsatisfiedLinkError", "dlopen failed: library \"%s\" not found", base);
     return !tl_jni_pending();

@@ -91,6 +91,8 @@ typedef struct tl_zip {
 /* Read the central directory. Before sharing the archive, callers may release
  * the mapping and keep just the index and file descriptor. */
 bool tl_zip_open(tl_zip *z, const char *path, char *err, size_t errlen);
+/* Build the same index without ever mapping the entire file. */
+bool tl_zip_open_index(tl_zip *z, const char *path, char *err, size_t errlen);
 void tl_zip_unmap(tl_zip *z);
 bool tl_zip_data_offset(const tl_zip *z, const tl_zip_entry *e, uint64_t *offset);
 void tl_zip_close(tl_zip *z);

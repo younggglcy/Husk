@@ -23,6 +23,7 @@ public final class Native {
     /** Class.getClassLoader for the app's own classes. */
     public static native void setAppClassLoader(ClassLoader loader);
     public static native String dataDir();
+    public static native String nativeLibraryDir();
     public static native String externalDir();
     public static native String packageName();
     public static native int screenWidth();
