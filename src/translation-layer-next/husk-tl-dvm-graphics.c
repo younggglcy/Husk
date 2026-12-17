@@ -807,7 +807,19 @@ NAT(G_bmPixels)
     }
     return true;
 }
-/* raw premultiplied bytes, for copyPixelsToBuffer / copyPixelsFromBuffer (long bm, byte[] or a buffer's address, boolean set) */
+NAT(G_bmCopyToArray)
+{
+    (void)self; (void)ret;
+    gbitmap *b = H(gbitmap, 0);
+    uint8_t *dst = arr_data(a[1].l);
+    int off = a[2].i, count = a[3].i;
+    if (!b || !dst || off < 0 || count < 0 || (size_t)count != b->stride * (size_t)b->h ||
+        (size_t)off + (size_t)count > arr_len(a[1].l))
+        return dvm_throw("java/lang/IllegalArgumentException", "bitmap buffer out of bounds");
+    memcpy(dst + off, b->px, (size_t)count);
+    return true;
+}
+
 NAT(G_bmRaw)
 {
     (void)self; (void)ret;
@@ -1482,6 +1494,7 @@ static const struct { const char *name, *sig; dvm_native_fn fn; } k_gfx[] = {
     { "bmSetPixel", "(JIII)V", G_bmSetPixel },
     { "bmPixels", "(J[IIIIIIIZ)V", G_bmPixels },
     { "bmRaw", "(JJZ)V", G_bmRaw },
+    { "bmCopyToArray", "(J[BII)V", G_bmCopyToArray },
     { "bmAddress", "(J)J", G_bmAddress },
     { "bmDecode", "([BIII[IZ)J", G_bmDecode },
     { "bmCompress", "(JII)[B", G_bmCompress },

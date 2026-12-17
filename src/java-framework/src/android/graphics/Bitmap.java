@@ -156,6 +156,12 @@ public final class Bitmap implements android.os.Parcelable {
         }
         java.nio.ByteBuffer b = dst instanceof java.nio.ByteBuffer ? (java.nio.ByteBuffer) dst : null;
         int n = getByteCount();
+        if (b != null && b.hasArray() && getConfig() == Config.ARGB_8888) {
+            if (n > b.remaining()) throw new java.nio.BufferOverflowException();
+            husk.Gfx.bmCopyToArray(mNative, b.array(), b.arrayOffset() + b.position(), n);
+            b.position(b.position() + n);
+            return;
+        }
         byte[] tmp = new byte[n];
         int[] px = new int[mWidth * mHeight];
         getPixels(px, 0, mWidth, 0, 0, mWidth, mHeight);

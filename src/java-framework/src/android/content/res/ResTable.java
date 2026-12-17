@@ -78,7 +78,7 @@ public final class ResTable {
         public String name;
         StringPool typeStrings, keyStrings;
         final Type[] types = new Type[256];
-        HashMap<String, Integer> names;     /* "type/entry" -> id, made on first use */
+        final HashMap<String, HashMap<String, Integer>> names = new HashMap<>();
         final HashMap<Integer, Integer> dynamic = new HashMap<>();
     }
 
@@ -163,7 +163,7 @@ public final class ResTable {
                 if (t == null) { p.types[i] = ot; continue; }
                 t.configs.addAll(ot.configs);
             }
-            p.names = null;
+            p.names.clear();
         }
     }
 
@@ -293,36 +293,45 @@ public final class ResTable {
     }
     /** "type/name" -> id, over every configuration. */
     public int identifier(String pkgName, String type, String name) {
+        if (type == null || name == null) return 0;
         for (Package p : packages) {
             if (pkgName != null && !pkgName.equals(p.name) && !(p.id == 0x7f && pkgName.length() > 0 && !"android".equals(pkgName))) continue;
-            if (p.names == null) indexNames(p);
-            Integer id = p.names.get(type + "/" + name.replace('.', '_'));
-            if (id == null) id = p.names.get(type + "/" + name);
+            HashMap<String, Integer> entries;
+            synchronized (p.names) {
+                entries = p.names.get(type);
+                if (entries == null) {
+                    entries = indexNames(p, type);
+                    if (entries == null) continue;
+                    p.names.put(type, entries);
+                }
+            }
+            Integer id = entries.get(name.replace('.', '_'));
+            if (id == null) id = entries.get(name);
             if (id != null) return id;
         }
         return 0;
     }
-    private void indexNames(Package p) {
-        HashMap<String, Integer> m = new HashMap<>();
+    private HashMap<String, Integer> indexNames(Package p, String type) {
+        HashMap<String, Integer> m = null;
         for (Type t : p.types) {
-            if (t == null) continue;
+            if (t == null || !type.equals(t.name)) continue;
+            if (m == null) m = new HashMap<>();
             for (TypeChunk tc : t.configs) {
-                int n = tc.sparse ? tc.entryCount : tc.entryCount;
                 ByteBuffer b = tc.src.b;
-                for (int i = 0; i < n; i++) {
+                for (int i = 0; i < tc.entryCount; i++) {
                     int e, o;
                     if (tc.sparse) { e = b.getShort(tc.indexStart + 4 * i) & 0xffff; o = tc.entriesStart + (b.getShort(tc.indexStart + 4 * i + 2) & 0xffff) * 4; }
                     else { e = i; o = entryOffset(tc, i); if (o < 0) continue; }
                     int fl = b.getShort(o + 2) & 0xffff;
                     int key = (fl & 8) != 0 ? (b.getShort(o) & 0xffff) : b.getInt(o + 4);
                     String k = tc.keys.get(key);
-                    int id = (p.id << 24) | (t.id << 16) | e;
-                    m.put(t.name + "/" + k, id);
-                    m.put(t.name + "/" + k.replace('.', '_'), id);
+                    Integer id = (p.id << 24) | (t.id << 16) | e;
+                    m.put(k, id);
+                    if (k.indexOf('.') >= 0) m.put(k.replace('.', '_'), id);
                 }
             }
         }
-        p.names = m;
+        return m;
     }
 
     /** The device's configuration, and Android's rules for which resource configuration suits it best. */

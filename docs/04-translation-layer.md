@@ -22,6 +22,12 @@ actual stack size on each thread. The interpreter reserves an OutOfMemoryError a
 startup so a failed new-instance or new-array can raise it without
 allocating another exception.
 
+Resource lookups index only the requested type within a package. Each
+type's map keeps both dotted names and their underscore aliases. Merging
+split tables clears the affected package's index. For ARGB_8888 bitmaps,
+copying to an array-backed ByteBuffer writes premultiplied RGBA directly
+to the destination slice, avoiding two temporary pixel arrays.
+
 Husk hosts the app and its services in one process. For a self-kill on
 a background looper with a private-process service or one of its nested
 classes on the stack, Husk quits that looper. This approximates a service
@@ -45,6 +51,16 @@ after unmapping the archive.
 
 ~~~sh
 sh tests/translation-layer/run_java_host.sh /path/to/example.apk
+~~~
+
+With JDK 17, an Android SDK and the Java runtime built, check resource
+lookup and split-table merging against the bundled framework resources.
+
+~~~sh
+out=$(mktemp -d)
+sdk="$ANDROID_HOME/platforms/android-35/android.jar"
+javac -cp "$sdk" -d "$out" src/java-framework/src/android/content/res/ResTable.java tests/translation-layer/ResourceNamesTest.java
+java -ea -cp "$out:$sdk" android.content.res.ResourceNamesTest build/java-runtime/framework-res.apk
 ~~~
 
 Sources read for this document, September 2026:

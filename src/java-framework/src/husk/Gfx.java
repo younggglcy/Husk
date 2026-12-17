@@ -10,6 +10,7 @@ public final class Gfx {
     public static native void bmSetPixel(long bm, int x, int y, int argb);
     public static native void bmPixels(long bm, int[] px, int offset, int stride, int x, int y, int w, int h, boolean set);
     public static native void bmRaw(long bm, long address, boolean set);
+    public static native void bmCopyToArray(long bm, byte[] dst, int offset, int count);
     public static native long bmAddress(long bm);
     public static native long bmDecode(byte[] data, int offset, int length, int sample, int[] outWH, boolean boundsOnly);
     public static native byte[] bmCompress(long bm, int format, int quality);
