@@ -12,6 +12,26 @@ public final class Services {
     private static final HashMap<String, Service> sRunning = new HashMap<>();
     private static final HashMap<ServiceConnection, String> sBound = new HashMap<>();
     private Services() {}
+
+    /** A worker in a service's private process may terminate itself after
+     * stopSelf(). Only its looper belongs to that process in Husk. */
+    public static boolean finishRemoteWorker() {
+        Looper loop = Looper.myLooper();
+        if (loop == null || loop == Looper.getMainLooper()) return false;
+        StackTraceElement[] frames = Thread.currentThread().getStackTrace();
+        for (Manifest.Component c : Manifest.services) {
+            if (c.process == null || !c.process.startsWith(":") || c.name == null) continue;
+            for (StackTraceElement frame : frames) {
+                String caller = frame.getClassName();
+                if (c.name.equals(caller) || caller.startsWith(c.name + "$")) {
+                    android.util.Log.i("Husk", "stopping service looper for " + c.process);
+                    loop.quit();
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
     private static Manifest.Component find(Intent i) {
         if (i.getComponent() != null) { for (Manifest.Component c : Manifest.services) if (c.name.equals(i.getComponent().getClassName())) return c; }
         if (i.getAction() != null) for (Manifest.Component c : Manifest.services) for (Manifest.Filter f : c.filters) if (f.actions.contains(i.getAction())) return c;

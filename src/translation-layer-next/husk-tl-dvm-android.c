@@ -1229,9 +1229,10 @@ bool tl_javaapp_start(const tl_javaapp_config *cfg)
     if (!tl_ld_add_java_apk(cfg->apk_path)) return false;
     if (!tl_dvm_add_apk(cfg->apk_path)) return false;
     { char lib[1100]; snprintf(lib, sizeof(lib), "%s/lib", A.data); mkdir(lib, 0755); tl_ld_apk_libs(stub_lib, lib); }
-    A.gl_thread_started = start_java_thread(&A.gl_thread, gl_main, "render", 64);
+    bool limited = tl_mm_address_space_short();
+    A.gl_thread_started = start_java_thread(&A.gl_thread, gl_main, "render", limited ? 16 : 64);
     if (!A.gl_thread_started) return false;
-    A.app_started = start_java_thread(&A.app_thread, app_main, "main", 256);
+    A.app_started = start_java_thread(&A.app_thread, app_main, "main", limited ? 32 : 256);
     if (!A.app_started) {
         atomic_store(&A.ended, true);
         pthread_join(A.gl_thread, NULL);

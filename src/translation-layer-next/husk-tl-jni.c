@@ -35,9 +35,19 @@ static uint32_t hash_str(const char *s) { uint32_t h = 2166136261u; while (*s) {
 
 /* --------------------------------------------------------------- objects */
 
+static jobj *g_oom;
+
+static jobj *allocation_failed(jobj *partial)
+{
+    free(partial);
+    if (g_oom && !tl_jni_pending()) tl_jni_set_pending(g_oom);
+    return NULL;
+}
+
 static jobj *obj_alloc(uint8_t kind, tl_jclass *cls)
 {
     jobj *o = calloc(1, sizeof(*o));
+    if (!o) return allocation_failed(NULL);
     o->refs = 1;
     o->kind = kind;
     o->cls = cls;
@@ -103,12 +113,19 @@ static tl_jclass *tl_jni_declare_linked(const char *name, const char *super)
     tl_jclass *c = find_class_locked(name);
     if (!c) {
         c = calloc(1, sizeof(*c));
-        c->name = strdup(name);
+        if (c) c->name = strdup(name);
+        if (c && c->name) c->mirror = obj_alloc(TL_K_CLASS, NULL);
+        if (!c || !c->mirror) {
+            if (c) free(c->name);
+            free(c);
+            pthread_mutex_unlock(&g_lock);
+            allocation_failed(NULL);
+            return NULL;
+        }
         uint32_t h = hash_str(name) % NBUCKETS;
         c->next = g_classes[h];
         g_classes[h] = c;
         c->in_dex = tl_dexidx_has_class(name);
-        c->mirror = obj_alloc(TL_K_CLASS, NULL);
         c->mirror->klass.jc = c;
         c->mirror->refs = 1u << 30;
         /* A class the interpreter has bytecode for: it says what the superclass is, and keeps the statics. */
@@ -146,22 +163,38 @@ tl_jclass *tl_jni_class(const char *name)
 
 const char *tl_jni_class_name(const jobj *o) { return o && o->kind == TL_K_CLASS ? o->klass.jc->name : (o && o->cls ? o->cls->name : "?"); }
 
-jobj *tl_jni_class_object(const char *name) { return tl_jni_class(name)->mirror; }
+jobj *tl_jni_class_object(const char *name) { tl_jclass *c = tl_jni_class(name); return c ? c->mirror : NULL; }
 
 jobj *tl_jni_new_object(tl_jclass *cls)
 {
     jobj *o = obj_alloc(TL_K_OBJECT, cls);
+    if (!o) return NULL;
     if (tl_dvm && cls && cls->dvm) {
         uint32_t n = tl_dvm->instance_slots(cls);
-        if (n) { o->fields = calloc(n, sizeof(jvalue)); o->nfields = n; }
+        if (n) {
+            o->fields = calloc(n, sizeof(jvalue));
+            if (!o->fields) return allocation_failed(o);
+            o->nfields = n;
+        }
     }
     return o;
+}
+
+/* No class lookup, constructors or stack trace allocation on the failure path. */
+bool tl_jni_prepare_oom(void)
+{
+    tl_jclass *cls = tl_jni_class("java/lang/OutOfMemoryError");
+    if (!cls) return false;
+    g_oom = tl_jni_new_object(cls);
+    return g_oom != NULL;
 }
 
 jobj *tl_jni_new_string(const char *utf8)
 {
     jobj *o = obj_alloc(TL_K_STRING, tl_jni_class("java/lang/String"));
+    if (!o) return NULL;
     o->str.utf8 = strdup(utf8 ? utf8 : "");
+    if (!o->str.utf8) return allocation_failed(o);
     return o;
 }
 
@@ -177,8 +210,10 @@ jobj *tl_jni_new_prim_array(char etype, uint32_t len)
     if (etype == 'Z' || etype == 'B' || etype == 'C' || etype == 'S' || etype == 'I' || etype == 'J' || etype == 'F' || etype == 'D') { /* ok */ }
     char cn[4] = { '[', etype, 0 };
     jobj *o = obj_alloc(TL_K_PRIM_ARRAY, tl_jni_class(cn));
+    if (!o) return NULL;
     o->arr.esz = esz_of(etype); o->arr.etype = etype; o->arr.len = len;
     o->arr.data = calloc(len ? len : 1, o->arr.esz);
+    if (!o->arr.data) return allocation_failed(o);
     return o;
 }
 
@@ -187,8 +222,10 @@ jobj *tl_jni_new_obj_array(tl_jclass *elem, uint32_t len)
     char cn[1024];
     snprintf(cn, sizeof(cn), "[L%s;", elem ? elem->name : "java/lang/Object");
     jobj *o = obj_alloc(TL_K_OBJ_ARRAY, tl_jni_class(cn));
+    if (!o) return NULL;
     o->oarr.len = len;
     o->oarr.v = calloc(len ? len : 1, sizeof(jobj *));
+    if (!o->oarr.v) return allocation_failed(o);
     return o;
 }
 
@@ -456,7 +493,9 @@ static __thread jobj *t_pending;
 void tl_jni_throw(const char *cls, const char *msg)
 {
     jobj *e = tl_jni_new_object(tl_jni_class(cls));
+    if (!e) return;
     jvalue v; v.l = tl_jni_new_string(msg ? msg : "");
+    if (!v.l) return;
     tl_jni_set_field(e, "detailMessage", "Ljava/lang/String;", v);
     t_pending = e;
     tl_log_line("jni: throwing %s: %s", cls, msg ? msg : "");
@@ -777,6 +816,7 @@ static jo new_object(jo cls, void *mid, int how, const jvalue *a, tl_va_list *ap
     if (!cls || cls->kind != TL_K_CLASS) { tl_jni_throw("java/lang/NullPointerException", "class is null"); return NULL; }
     if (!ensure_class_initialized(cls->klass.jc)) return NULL;
     jobj *o = tl_jni_new_object(cls->klass.jc);
+    if (!o) return NULL;
     tl_jmeth *m = mid_ok(mid);
     if (m) {
         jvalue args[40];
@@ -826,6 +866,7 @@ static void *jni_GetStaticFieldID(void *env, jo cls, const char *n, const char *
 static jobj *reflected(const char *cls, void *member)
 {
     jobj *o = tl_jni_new_object(tl_jni_class(cls));
+    if (!o) return NULL;
     o->native = member;
     return o;
 }
@@ -1060,6 +1101,7 @@ static jo jni_NewObjectArray(void *env, int32_t len, jo cls, jo init)
 {
     (void)env;
     jo a = tl_jni_new_obj_array(cls ? cls->klass.jc : NULL, (uint32_t)len);
+    if (!a) return NULL;
     for (int32_t i = 0; init && i < len; i++) a->oarr.v[i] = tl_jni_ref(init);
     return a;
 }
@@ -1158,12 +1200,14 @@ static jo jni_NewDirectByteBuffer(void *env, void *addr, int64_t cap)
         /* the Java runtime's own DirectByteBuffer, made as ART makes it for JNI: DirectByteBuffer(long address, int capacity) */
         tl_jclass *c = tl_jni_class("java/nio/DirectByteBuffer");
         jobj *o = tl_jni_new_object(c);
+        if (!o) return NULL;
         tl_jmeth *m = lookup_method(c, "<init>", "(JI)V", false);
         jvalue args[2]; args[0].j = (int64_t)(uintptr_t)addr; args[1].j = 0; args[1].i = (int32_t)cap;
         invoke(o, m, true, args);
         return o;
     }
     jobj *o = tl_jni_new_object(tl_jni_class("java/nio/DirectByteBuffer"));
+    if (!o) return NULL;
     jvalue a, c; a.l = addr; c.j = cap;
     tl_jni_set_field(o, "address", "J", a);
     tl_jni_set_field(o, "capacity", "J", c);

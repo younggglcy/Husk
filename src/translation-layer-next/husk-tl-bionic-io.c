@@ -11,9 +11,8 @@
 #include "husk-tl-bionic.h"
 #include "husk-tl-aosp.h"
 const char *tl_ld_main_apk(void);
-bool tl_ld_aot_contains(const void *addr);
-bool tl_ld_covers(const void *addr, size_t bytes);
 #include "husk-tl-internal.h"
+#include "husk-tl-ld.h"
 #include "husk-tl-codewrite.h"
 #include "husk-tl-xmem.h"
 #include "husk-tl-binder.h"
@@ -361,6 +360,23 @@ static pthread_mutex_t g_jar_lock = PTHREAD_MUTEX_INITIALIZER;
 static tl_zip g_jar_zip;
 static char g_jar_apk[1024];
 
+/* Borrow linker entries only while looking up this path. Other archives
+ * keep a private index and fd, without pinning the whole file. */
+static const tl_zip *jar_index_locked(const char *path)
+{
+    const tl_zip *z = tl_ld_apk_for_path(path);
+    if (z) return z;
+    if (!*path) return NULL;
+    if (strcmp(g_jar_apk, path)) {
+        if (g_jar_apk[0]) tl_zip_close(&g_jar_zip);
+        g_jar_apk[0] = 0;
+        if (!tl_zip_open(&g_jar_zip, path, NULL, 0)) return NULL;
+        tl_zip_unmap(&g_jar_zip);
+        snprintf(g_jar_apk, sizeof(g_jar_apk), "%s", path);
+    }
+    return &g_jar_zip;
+}
+
 static bool jar_lookup(const char *p, jar_entry *out);
 /* The native library folder holds an empty stand-in for each library the APKs carry (so File.exists() and findLibrary() find
  * them); opened or looked at, one is the APK's entry -- Unity copies its symbol file (libil2cpp.usym.so) out of there. */
@@ -402,23 +418,17 @@ static bool jar_lookup(const char *p, jar_entry *out)
     out->apk[n] = 0;
     snprintf(out->entry, sizeof(out->entry), "%s", bang + 2);
     pthread_mutex_lock(&g_jar_lock);
-    if (strcmp(g_jar_apk, out->apk) != 0) {
-        if (g_jar_apk[0]) tl_zip_close(&g_jar_zip);
-        g_jar_apk[0] = 0;
-        char err[160];
-        if (tl_zip_open(&g_jar_zip, out->apk, err, sizeof(err))) snprintf(g_jar_apk, sizeof(g_jar_apk), "%s", out->apk);
-    }
-    const tl_zip_entry *e = g_jar_apk[0] ? tl_zip_find(&g_jar_zip, out->entry) : NULL;
-    if (e && e->local_offset + 30 <= g_jar_zip.size) {
-        const uint8_t *l = g_jar_zip.map + e->local_offset;
-        uint64_t data = e->local_offset + 30ull + (uint64_t)(l[26] | (l[27] << 8)) + (uint64_t)(l[28] | (l[29] << 8));
+    const tl_zip *z = jar_index_locked(out->apk);
+    const tl_zip_entry *e = z ? tl_zip_find(z, out->entry) : NULL;
+    uint64_t data;
+    if (e && tl_zip_data_offset(z, e, &data)) {
         out->found = true; out->off = data; out->size = e->usize; out->method = e->method;
-    } else if (g_jar_apk[0]) {
+    } else if (z && !e) {
         /* No entry by that name: a folder, if any entry lies under it (zips seldom list folders themselves). */
         size_t len = strlen(out->entry);
         while (len && out->entry[len - 1] == '/') out->entry[--len] = 0;
-        for (size_t i = 0; len && i < g_jar_zip.count; i++) {
-            const char *name = g_jar_zip.entries[i].name;
+        for (size_t i = 0; len && i < z->count; i++) {
+            const char *name = z->entries[i].name;
             if (!strncmp(name, out->entry, len) && name[len] == '/') { out->found = out->dir = true; break; }
         }
     }
@@ -439,9 +449,10 @@ static const char *jar_inflated(const jar_entry *j, char *buf, size_t n)
     struct stat st;
     if (stat(buf, &st) == 0 && (uint64_t)st.st_size == j->size) return buf;
     pthread_mutex_lock(&g_jar_lock);
-    const tl_zip_entry *e = tl_zip_find(&g_jar_zip, j->entry);
+    const tl_zip *z = jar_index_locked(j->apk);
+    const tl_zip_entry *e = z ? tl_zip_find(z, j->entry) : NULL;
     const uint8_t *data = NULL; size_t len = 0; bool owned = false; char err[160];
-    bool ok = e && tl_zip_data(&g_jar_zip, e, 1u << 30, &data, &len, &owned, err, sizeof(err));
+    bool ok = e && tl_zip_data(z, e, 1u << 30, &data, &len, &owned, err, sizeof(err));
     pthread_mutex_unlock(&g_jar_lock);
     if (!ok) return NULL;
     char tmp[1200];
@@ -1001,7 +1012,7 @@ static int b_ioctl(int fd, unsigned long req, long arg)
 /* ------------------------------------------------------------ directories */
 
 typedef struct { uint64_t d_ino; int64_t d_off; uint16_t d_reclen; uint8_t d_type; char d_name[256]; } guest_dirent;
-typedef struct { DIR *dir; guest_dirent ent; char **names; uint8_t *types; size_t n, pos; } guest_dir;
+typedef struct { DIR *dir; guest_dirent ent; char **names; uint8_t *types; size_t n, pos; pthread_mutex_t lock; } guest_dir;
 
 /* A folder inside an APK ("jar:file:///.../base.apk!/assets"), listed from the zip: what is directly in it, files and folders.
  * Unity 6 lists its StreamingAssets this way through System.IO (Wordscapes boots from it). */
@@ -1012,8 +1023,11 @@ static guest_dir *jar_opendir(const char *p)
     guest_dir *g = calloc(1, sizeof(*g));
     size_t cap = 0, len = strlen(j.entry);
     pthread_mutex_lock(&g_jar_lock);
-    for (size_t i = 0; i < g_jar_zip.count; i++) {
-        const char *name = g_jar_zip.entries[i].name;
+    const tl_zip *z = jar_index_locked(j.apk);
+    if (!z || !g) { pthread_mutex_unlock(&g_jar_lock); free(g); return NULL; }
+    pthread_mutex_init(&g->lock, NULL);
+    for (size_t i = 0; i < z->count; i++) {
+        const char *name = z->entries[i].name;
         if (strncmp(name, j.entry, len) || name[len] != '/' || !name[len + 1]) continue;
         const char *rest = name + len + 1, *slash = strchr(rest, '/');
         size_t nl = slash ? (size_t)(slash - rest) : strlen(rest);
@@ -1038,6 +1052,8 @@ static void *b_opendir(const char *p)
     ftrace("opendir", p, d ? 0 : -1, e);
     if (!d) return NULL;
     guest_dir *g = calloc(1, sizeof(*g));
+    if (!g) { closedir(d); tl_set_guest_errno(12); return NULL; }
+    pthread_mutex_init(&g->lock, NULL);
     g->dir = d;
     return g;
 }
@@ -1047,6 +1063,8 @@ static void *b_fdopendir(int fd)
     ftrace("fdopendir", "", d ? 0 : -1, e);
     if (!d) return NULL;
     guest_dir *g = calloc(1, sizeof(*g));
+    if (!g) { closedir(d); tl_set_guest_errno(12); return NULL; }
+    pthread_mutex_init(&g->lock, NULL);
     g->dir = d;
     return g;
 }
@@ -1068,7 +1086,21 @@ static void *b_readdir(void *dp)
     snprintf(g->ent.d_name, sizeof(g->ent.d_name), "%s", e->d_name);
     return &g->ent;
 }
-static int b_closedir(void *dp) { guest_dir *g = dp; int r = g->dir ? closedir(g->dir) : 0; for (size_t i = 0; i < g->n; i++) free(g->names[i]); free(g->names); free(g->types); free(g); return r; }
+static int b_readdir_r(void *dp, guest_dirent *entry, guest_dirent **result)
+{
+    guest_dir *g = dp;
+    pthread_mutex_lock(&g->lock);
+    int saved = *tl_guest_errno_ptr();
+    tl_set_guest_errno(0);
+    guest_dirent *next = b_readdir(dp);
+    int rc = next ? 0 : *tl_guest_errno_ptr();
+    if (next) *entry = *next;
+    *result = next ? entry : NULL;
+    tl_set_guest_errno(saved);
+    pthread_mutex_unlock(&g->lock);
+    return rc;
+}
+static int b_closedir(void *dp) { guest_dir *g = dp; int r = g->dir ? closedir(g->dir) : 0; pthread_mutex_destroy(&g->lock); for (size_t i = 0; i < g->n; i++) free(g->names[i]); free(g->names); free(g->types); free(g); return r; }
 
 /* scandir: the entries of a directory, optionally filtered and sorted by functions of the guest's own (the same ISA, so they are called directly). */
 static int b_alphasort(const guest_dirent **a, const guest_dirent **b) { return strcoll((*a)->d_name, (*b)->d_name); }
@@ -2087,6 +2119,7 @@ const tl_bionic_entry tl_tab_io[] = {
     TL_WRAP("stat", b_stat), TL_WRAP("fstatat", b_fstatat), TL_WRAP("fstatat64", b_fstatat), TL_WRAP("lstat", b_lstat), TL_WRAP("fstat", b_fstat), TL_WRAP("lstat64", b_lstat), TL_WRAP("fstat64", b_fstat), TL_WRAP("statfs", b_statfs), TL_WRAP("statfs64", b_statfs), TL_WRAP("fstatfs", b_fstatfs), TL_WRAP("fstatfs64", b_fstatfs),
     TL_WRAP("fcntl", b_fcntl), TL_WRAP("ioctl", b_ioctl),
     TL_WRAP("scandir", b_scandir), TL_WRAP("alphasort", b_alphasort), TL_WRAP("versionsort", b_alphasort), TL_WRAP("opendir", b_opendir), TL_WRAP("fdopendir", b_fdopendir), TL_WRAP("dirfd", b_dirfd), TL_WRAP("rewinddir", b_rewinddir), TL_WRAP("readdir", b_readdir), TL_WRAP("closedir", b_closedir),
+    TL_WRAP("readdir_r", b_readdir_r), TL_WRAP("readdir64_r", b_readdir_r),
     TL_WRAP("mmap", b_mmap), TL_WRAP("mmap64", b_mmap), TL_WRAP("readdir64", b_readdir), TL_WRAP("munmap", b_munmap), TL_WRAP("mprotect", b_mprotect), TL_WRAP("madvise", b_madvise),
     TL_WRAP("mremap", b_mremap),
     TL_WRAP("clock_gettime", b_clock_gettime), TL_WRAP("clock_getres", b_clock_getres), TL_WRAP("gettimeofday", b_gettimeofday),

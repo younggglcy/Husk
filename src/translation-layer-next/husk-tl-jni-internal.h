@@ -69,6 +69,7 @@ typedef struct tl_dvm_hooks {
 extern const tl_dvm_hooks *tl_dvm;
 
 /* Exceptions, for the interpreter. */
+bool tl_jni_prepare_oom(void);
 jobj *tl_jni_pending_object(void);
 void tl_jni_set_pending(jobj *e);
 

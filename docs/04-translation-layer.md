@@ -9,9 +9,23 @@ with `pread`, and compressed input is fed to zlib in 16 KiB chunks. File
 descriptors for stored assets still point at the original APK. Boot jars,
 other engines and independent class loader files retain their mapped path.
 
-The main and render threads first request their usual 256 MiB and 64 MiB
-stacks. If iOS refuses a reservation for lack of resources, startup halves
-the request down to 4 MiB. Dalvik checks the actual stack size on each thread.
+The `jar:file:` handlers for stat, directory listing and extraction reuse the
+linker's index. For a separate archive the cache holds an index and a file
+descriptor. Each operation selects the archive again under the cache lock.
+Both `readdir_r` and `readdir64_r` copy a guest directory entry into the
+caller's buffer and set the result pointer to null at end of directory.
+
+When the existing address space probe reports a limited range, main,
+render and Java worker threads start with 32, 16 and 4 MiB stacks. On
+other devices the defaults remain 256, 64 and 32 MiB. Dalvik checks the
+actual stack size on each thread. The interpreter reserves an OutOfMemoryError at
+startup so a failed new-instance or new-array can raise it without
+allocating another exception.
+
+Husk hosts the app and its services in one process. For a self-kill on
+a background looper with a private-process service or one of its nested
+classes on the stack, Husk quits that looper. This approximates a service
+shutting down. It does not provide separate heaps or full process isolation.
 
 For Java apps, `/proc/self/cmdline` and the path for the PID returned by
 `android.os.Process.myPid()` expose the default process name as the package
@@ -24,6 +38,14 @@ the caller, register and target before raising a Java internal error.
 
 When multiple runtime DEX files define the same class, reflective lookups
 check the requested loader's namespace before the global class table.
+
+Run the allocation and directory tests on an Apple Silicon Mac from
+the repository root. Pass a ZIP or APK to also compare reads before and
+after unmapping the archive.
+
+~~~sh
+sh tests/translation-layer/run_java_host.sh /path/to/example.apk
+~~~
 
 Sources read for this document, September 2026:
 
