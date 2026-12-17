@@ -29,11 +29,25 @@ Raw ARM64 Linux `exit` ends the calling thread. `exit_group` follows
 the same guest shutdown path as libc `exit()` when a host is present.
 The zlib bridge also exports `get_crc_table` from the host library.
 
-Known limitation on iOS with the GH plugin (1.6.25): the plugin
-detects the game library and successfully registers its native code,
-then `libacc.so` requests `exit_group(0)`. The host marks the guest as
-ended while its GL thread may still present frames. A stored speed
-setting does not establish a change to the game clock.
+For `com.shanghailvbing.hhw.azsy` with GH main plugin 1.6.25, Husk
+treats a raw `exit_group(0)` as worker completion only when the native
+thread entry and the first guest caller both belong to the same
+`libacc.so` in that plugin's directory. Otherwise a normal worker
+shutdown would disable input while the GL thread continued rendering.
+Nonzero statuses and other callers retain the guest shutdown path.
+
+After that module accepts `NativeCore.setAccScale(float)`, Husk scales
+the intervals returned to the Cocos2d `CCTime` wrapper in `libgame.so`
+on the GL thread. The accumulated offset keeps scene time continuous
+when switching back to 1×. System time and other clock callers are
+unchanged. This affects local actions and scheduled updates. At low
+frame rates the effective speed can be lower because this engine resets
+intervals above 200 ms to a single frame. Husk caps scaled intervals
+just below that limit and passes long pauses through unscaled.
+
+To check on device, compare the progress of the same timed Cocos action
+against host monotonic time at 1× and at the selected rate. Check input
+after the worker exits and again after switching back to 1×.
 
 For a DEX opened at run time, `System.loadLibrary` asks the caller's class
 loader for a path. On first load an explicit file takes precedence over an

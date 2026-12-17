@@ -605,6 +605,15 @@ static void *lookup_for(tl_lib *L, const char *name, bool *weak_hit)
     return tl_bionic_find(name);
 }
 
+void *tl_ld_function(tl_lib *lib, const char *name, size_t *size)
+{
+    const elf_sym *s = lib ? lib_find(lib, name) : NULL;
+    *size = 0;
+    if (!s || (s->st_info & 0xf) != 2 || !s->st_size) return NULL;
+    *size = s->st_size;
+    return sym_value(lib, s);
+}
+
 void *tl_ld_sym(tl_lib *lib, const char *name)
 {
     if (lib) {

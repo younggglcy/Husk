@@ -34,6 +34,9 @@ typedef struct tl_bionic_entry {
 
 void tl_prepare_native_lib_dir(const char *isa);
 const char *tl_native_lib_dir(void);
+const void *tl_guest_worker_entry(void);
+void tl_set_scene_rate(const void *fn, float rate);
+void tl_begin_gl_frame(void);
 
 #define TL_DIRECT(fn)       { #fn, (void *)(fn) }
 #define TL_WRAP(name, impl) { name, (void *)(impl) }

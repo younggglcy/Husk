@@ -1276,7 +1276,11 @@ static bool call_native(dvm_method *m, jobj *self, const jvalue *params, jvalue 
         default: ret->l = (void *)(uintptr_t)r; if (ret->l) ((jobj *)ret->l)->refs = 1u << 30; break;
         }
     }
-    return !tl_jni_pending();
+    if (tl_jni_pending()) return false;
+    if (rk == 'Z' && ret->z && !strcmp(m->name, "setAccScale") && !strcmp(m->sig, "(F)Z")
+            && !strcmp(m->cls->name, "com/gh/plugin/main/NativeCore"))
+        tl_set_scene_rate(fn, params[0].f);
+    return true;
 }
 
 /* ---- what the interpreter calls: an interpreted class's method, or one Husk implements in C (the android.* framework) */

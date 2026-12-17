@@ -419,6 +419,8 @@ static int b_getattr_np(pthread_t t, guest_attr *a)
 }
 
 typedef struct { void *(*fn)(void *); void *arg; } start_ctx;
+static _Thread_local const void *t_worker_entry;
+const void *tl_guest_worker_entry(void) { return t_worker_entry; }
 
 const char *tl_ld_symbol_at(const void *addr, const char **lib_name, const void **sym_addr);
 
@@ -445,7 +447,9 @@ static void *start_thunk(void *p)
         const char *sym = tl_ld_symbol_at((const void *)c.fn, &ln, &sa);
         tl_log_line("thread: started, entry %s %s+%#lx", ln ? ln : "?", sym ? sym : "?", sa ? (unsigned long)((const char *)c.fn - (const char *)sa) : 0ul);
     }
+    t_worker_entry = (const void *)c.fn;
     void *r = c.fn(c.arg);
+    t_worker_entry = NULL;
     if (g_thread_trace) { char nm[32] = ""; pthread_getname_np(pthread_self(), nm, sizeof(nm)); tl_log_line("thread: '%s' EXITED", nm); }
     return r;
 }

@@ -31,6 +31,7 @@ const char *tl_ld_main_apk(void);
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -64,6 +65,7 @@ const char *tl_ld_main_apk(void);
 static char g_data_dir[512];
 static char g_native_lib_dir[544] = "/tmp/lib";
 static char g_data_alias[320];
+static _Atomic float g_scene_rate;
 /* New files a game never finished, because Husk was ended while it wrote them (tl_atomic_open): the old files beside them are whole. */
 static void drop_unfinished(const char *dir, int depth)
 {
@@ -82,6 +84,7 @@ static void drop_unfinished(const char *dir, int depth)
 }
 void tl_set_data_dir(const char *dir)
 {
+    atomic_store(&g_scene_rate, 0);
     g_data_alias[0] = 0;
     snprintf(g_data_dir, sizeof(g_data_dir), "%s", dir ? dir : "");
     snprintf(g_native_lib_dir, sizeof(g_native_lib_dir), "%s/lib", g_data_dir[0] ? g_data_dir : "/tmp");
@@ -1711,11 +1714,68 @@ static clockid_t clock_to_darwin(int id)
 }
 static int b_clock_gettime(int id, struct timespec *ts) { TL_ERRNO_BEGIN(); int r = clock_gettime(clock_to_darwin(id), ts); TL_ERRNO_END(); return r; }
 static int b_clock_getres(int id, struct timespec *ts) { TL_ERRNO_BEGIN(); int r = clock_getres(clock_to_darwin(id), ts); TL_ERRNO_END(); return r; }
+static bool gh_module(const char *path, const char *data, const char *pkg)
+{
+    if (!path || !pkg || strcmp(pkg, "com.shanghailvbing.hhw.azsy")) return false;
+    size_t n = strlen(data);
+    return n && !strncmp(path, data, n)
+        && !strcmp(path + n, "/app_ghplugin/modules/com.gh.plugin.main/1.6.25/lib/libacc.so");
+}
+
+void tl_set_scene_rate(const void *fn, float rate)
+{
+    const char *path = tl_ld_lib_name(tl_ld_lib_of(fn));
+    if (!gh_module(path, g_data_dir, husk_aosp_package()) || !(rate > 0 && rate <= 13)) return;
+    atomic_store(&g_scene_rate, rate);
+    tl_log_line("bionic: GH selected scene rate %.4f", rate);
+}
+
+typedef struct {
+    uintptr_t start;
+    size_t size;
+    int64_t last, offset;
+    float rate;
+} scene_clock;
+static _Thread_local scene_clock t_scene;
+
+void tl_begin_gl_frame(void)
+{
+    float rate = atomic_load(&g_scene_rate);
+    if (!rate) {
+        if (t_scene.start) t_scene = (scene_clock){0};
+        return;
+    }
+    if (!t_scene.start) {
+        tl_lib *game = tl_ld_find_lib("libgame.so");
+        if (!game) return;
+        const char *name = "_ZN7cocos2d6CCTime19gettimeofdayCocos2dEPNS_10cc_timevalEPv";
+        t_scene.start = (uintptr_t)tl_ld_function(game, name, &t_scene.size);
+    }
+    t_scene.rate = rate;
+}
+
+static int64_t scene_time(scene_clock *clock, uintptr_t caller, int64_t now)
+{
+    if (caller - clock->start >= clock->size) return now;
+    int64_t dt = now - clock->last;
+    clock->last = now;
+    if (dt > 0 && dt < 200000) {
+        /* Cocos resets deltas above 200 ms to one frame. Leave long pauses alone. */
+        int64_t scaled = (int64_t)(dt * (double)clock->rate + 0.5);
+        clock->offset += (scaled > 199999 ? 199999 : scaled) - dt;
+    }
+    return now + clock->offset;
+}
+
 static int b_gettimeofday(int64_t *tv, void *tz)
 {
     struct timeval t; (void)tz;
     gettimeofday(&t, NULL);
-    if (tv) { tv[0] = t.tv_sec; tv[1] = t.tv_usec; }
+    if (tv && t_scene.size) {
+        int64_t now = scene_time(&t_scene, (uintptr_t)__builtin_return_address(0), t.tv_sec * 1000000LL + t.tv_usec);
+        tv[0] = now / 1000000;
+        tv[1] = now % 1000000;
+    } else if (tv) { tv[0] = t.tv_sec; tv[1] = t.tv_usec; }
     return 0;
 }
 static int b_nanosleep(const struct timespec *req, struct timespec *rem) { TL_ERRNO_BEGIN(); int r = nanosleep(req, rem); TL_ERRNO_END(); return r; }
@@ -1997,6 +2057,14 @@ static long futex_call(uint32_t *addr, int op, uint32_t val, const struct timesp
     return -38;
 }
 
+/* This plugin finishes a helper while its other threads keep serving the Java app.
+ * Limit the workaround to the tested app, module and native worker. */
+static bool finishes_plugin_worker(long status, const tl_lib *owner, const tl_lib *caller,
+                                   const char *path, const char *data, const char *pkg)
+{
+    return !status && owner && owner == caller && gh_module(path, data, pkg);
+}
+
 static long linux_syscall_impl(long a0, long a1, long a2, long a3, long a4, long a5, long nr);
 long tl_linux_syscall(long a0, long a1, long a2, long a3, long a4, long a5, long nr)
 {
@@ -2040,10 +2108,18 @@ static long linux_syscall_impl(long a0, long a1, long a2, long a3, long a4, long
     case 94: {
         void *frames[12];
         int count = backtrace(frames, 12);
+        const void *entry = tl_guest_worker_entry();
+        tl_lib *owner = entry ? tl_ld_lib_of(entry) : NULL;
         for (int i = 0; i < count; i++) {
-            const char *lib = tl_ld_lib_name(tl_ld_lib_of(frames[i]));
+            tl_lib *caller = tl_ld_lib_of(frames[i]);
+            const char *lib = tl_ld_lib_name(caller);
             if (lib) {
-                tl_log_line("bionic: exit caller %s", strrchr(lib, '/') ? strrchr(lib, '/') + 1 : lib);
+                const char *leaf = strrchr(lib, '/') ? strrchr(lib, '/') + 1 : lib;
+                if (finishes_plugin_worker(a0, owner, caller, lib, g_data_dir, husk_aosp_package())) {
+                    tl_log_line("bionic: isolated module worker finished (%s)", leaf);
+                    pthread_exit(NULL);
+                }
+                tl_log_line("bionic: exit caller %s", leaf);
                 break;
             }
         }
