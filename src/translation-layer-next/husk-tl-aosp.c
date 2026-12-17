@@ -47,10 +47,11 @@ bool husk_aosp_present(const char *java_root)
 }
 
 bool husk_aosp_using(void) { return g_using; }
+const char *husk_aosp_package(void) { return g_pkg[0] ? g_pkg : NULL; }
 
 void husk_aosp_set_session(const char *package, int width, int height)
 {
-    if (package && package[0]) snprintf(g_pkg, sizeof(g_pkg), "%s", package);
+    snprintf(g_pkg, sizeof(g_pkg), "%s", package ? package : "");
     if (width > 0) g_width = width;
     if (height > 0) g_height = height;
 }

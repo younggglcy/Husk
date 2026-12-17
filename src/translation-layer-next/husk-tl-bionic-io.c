@@ -9,6 +9,7 @@
  */
 #define _DARWIN_C_SOURCE
 #include "husk-tl-bionic.h"
+#include "husk-tl-aosp.h"
 const char *tl_ld_main_apk(void);
 bool tl_ld_aot_contains(const void *addr);
 bool tl_ld_covers(const void *addr, size_t bytes);
@@ -86,7 +87,10 @@ const char *tl_data_dir(void) { return g_data_dir[0] ? g_data_dir : "/tmp"; }
 
 /* A file holding `content`, already unlinked. Where it can be made depends on the host: iOS gives an app no /tmp. */
 static int synth_file_n(const void *content, size_t n);
-static int synth_file(const char *content) { return synth_file_n(content, strlen(content)); }
+static int synth_file(const char *path, const char *content)
+{
+    return synth_file_n(content, strlen(content) + (strstr(path, "/cmdline") != NULL));
+}
 static int synth_file_n(const void *content, size_t n)
 {
     const char *dirs[3] = { g_data_dir[0] ? g_data_dir : NULL, getenv("TMPDIR"), "/tmp" };
@@ -106,6 +110,9 @@ static int synth_file_n(const void *content, size_t n)
 
 static const char *synth_content(const char *path, char *buf, size_t n)
 {
+    /* android.os.Process.myPid() in the Java framework returns 4242. */
+    if (!strcmp(path, "/proc/self/cmdline") || !strcmp(path, "/proc/4242/cmdline"))
+        return husk_aosp_package();
     if (!strcmp(path, "/proc/cpuinfo")) {
         buf[0] = 0;
         long ncpu = getenv("TL_NCPU") ? atol(getenv("TL_NCPU")) : sysconf(_SC_NPROCESSORS_ONLN);
@@ -150,7 +157,7 @@ int tl_synth_open(const char *path)
     }
     static __thread char content[65536];
     const char *s = synth_content(path, content, sizeof(content));
-    return s ? synth_file(s) : -1;
+    return s ? synth_file(path, s) : -1;
 }
 
 static char g_shared_storage[1024];
@@ -594,7 +601,7 @@ static int b_open(const char *path, int flags, unsigned mode)
     if (strstr(path, "/auxv")) { int afd = tl_synth_open(path); if (afd >= 0) return afd; }   /* binary, not text */
     const char *s = synth_content(path, content, sizeof(content));
     if (s) {
-        int fd = synth_file(s);
+        int fd = synth_file(path, s);
         if (fd < 0) tl_set_guest_errno(2);
         return fd;
     }

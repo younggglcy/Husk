@@ -5,7 +5,7 @@
  * stored entries, and deflated ones.
  *
  * The file is someone else's, so every offset and length is checked against
- * the mapping before it is used, with the arithmetic arranged so that the
+ * the file size before it is used, with the arithmetic arranged so that the
  * check itself cannot overflow.
  */
 #include "husk-tl-internal.h"
@@ -234,6 +234,14 @@ bool tl_zip_open(tl_zip *z, const char *path, char *err, size_t errlen)
     return true;
 }
 
+void tl_zip_unmap(tl_zip *z)
+{
+    if (z->map) {
+        munmap((void *)z->map, z->size);
+        z->map = NULL;
+    }
+}
+
 void tl_zip_close(tl_zip *z)
 {
     if (z->entries) {
@@ -242,9 +250,7 @@ void tl_zip_close(tl_zip *z)
         }
         free(z->entries);
     }
-    if (z->map) {
-        munmap((void *)z->map, z->size);
-    }
+    tl_zip_unmap(z);
     if (z->fd >= 0) {
         close(z->fd);
     }
@@ -260,6 +266,34 @@ const tl_zip_entry *tl_zip_find(const tl_zip *z, const char *name)
         }
     }
     return NULL;
+}
+
+static bool read_at(const tl_zip *z, uint64_t off, uint8_t *buf, size_t len)
+{
+    if (!in_file(z, off, len)) return false;
+    if (z->map) {
+        memcpy(buf, z->map + off, len);
+        return true;
+    }
+    while (len) {
+        ssize_t n = pread(z->fd, buf, len > (1u << 20) ? (1u << 20) : len, (off_t)off);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return false;
+        off += n;
+        buf += n;
+        len -= n;
+    }
+    return true;
+}
+
+bool tl_zip_data_offset(const tl_zip *z, const tl_zip_entry *e, uint64_t *offset)
+{
+    uint8_t header[30];
+    if (!read_at(z, e->local_offset, header, sizeof(header)) || rd32(header) != SIG_LOCAL) return false;
+    uint64_t start = e->local_offset + sizeof(header) + rd16(header + 26) + rd16(header + 28);
+    if (!in_file(z, start, e->csize) || (e->method == 0 && e->csize != e->usize)) return false;
+    *offset = start;
+    return true;
 }
 
 bool tl_zip_data(const tl_zip *z, const tl_zip_entry *e, size_t limit,
@@ -279,38 +313,36 @@ bool tl_zip_data(const tl_zip *z, const tl_zip_entry *e, size_t limit,
              (unsigned long long)e->usize);
         return false;
     }
-    /* The local header repeats the name and carries its own extra field,
-     * whose length need not match the central directory's. */
-    if (!in_file(z, e->local_offset, 30) || rd32(z->map + e->local_offset) != SIG_LOCAL) {
-        fail(err, errlen, "%s: damaged local header", e->name);
+    uint64_t data_off;
+    if (!tl_zip_data_offset(z, e, &data_off)) {
+        fail(err, errlen, "%s: invalid local header or data range", e->name);
         return false;
     }
-    const uint8_t *l = z->map + e->local_offset;
-    uint64_t data_off = e->local_offset + 30ull + rd16(l + 26) + rd16(l + 28);
-    if (!in_file(z, data_off, e->csize)) {
-        fail(err, errlen, "%s runs past the end of the file", e->name);
-        return false;
-    }
-    const uint8_t *data = z->map + data_off;
-
-    if (e->method == 0) {
-        if (e->csize != e->usize) {
-            fail(err, errlen, "%s: stored entry with mismatched sizes", e->name);
-            return false;
-        }
-        *out = data;
+    if (e->method == 0 && z->map) {
+        *out = z->map + data_off;
         *out_len = (size_t)e->usize;
         return true;
     }
-    if (e->method != 8) {
+    if (e->method != 8 && e->method != 0) {
         fail(err, errlen, "%s uses compression method %u", e->name, e->method);
         return false;
     }
 
     uint8_t *buf = malloc(e->usize ? (size_t)e->usize : 1);
     if (!buf) {
-        fail(err, errlen, "out of memory inflating %s", e->name);
+        fail(err, errlen, "out of memory reading %s", e->name);
         return false;
+    }
+    if (e->method == 0) {
+        if (!read_at(z, data_off, buf, e->usize)) {
+            free(buf);
+            fail(err, errlen, "cannot read %s", e->name);
+            return false;
+        }
+        *out = buf;
+        *out_len = (size_t)e->usize;
+        *owned = true;
+        return true;
     }
     z_stream zs;
     memset(&zs, 0, sizeof(zs));
@@ -321,16 +353,22 @@ bool tl_zip_data(const tl_zip *z, const tl_zip_entry *e, size_t limit,
     }
     /* zlib counts in uInt; feed and drain in chunks so entries over 4 GiB
      * would work too, not that an APK should have one. */
-    uint64_t in_left = e->csize, out_left = e->usize;
-    const uint8_t *in = data;
+    uint64_t in_left = e->csize, out_left = e->usize ? e->usize : 1;
+    uint8_t chunk[16384];
     uint8_t *dst = buf;
     int rc = Z_OK;
     while (rc == Z_OK) {
         if (zs.avail_in == 0 && in_left > 0) {
             uInt n = in_left > 0x40000000u ? 0x40000000u : (uInt)in_left;
-            zs.next_in = (Bytef *)in;
+            if (z->map) {
+                zs.next_in = (Bytef *)(z->map + data_off);
+            } else {
+                if (n > sizeof(chunk)) n = sizeof(chunk);
+                if (!read_at(z, data_off, chunk, n)) break;
+                zs.next_in = chunk;
+            }
             zs.avail_in = n;
-            in += n;
+            data_off += n;
             in_left -= n;
         }
         if (zs.avail_out == 0 && out_left > 0) {

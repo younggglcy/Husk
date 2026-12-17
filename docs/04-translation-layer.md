@@ -1,10 +1,29 @@
 # The translation layer: Android apps without booting Android
 
-Status: **experimental, first stretch built.** Settings › Experimental › Android
-Translation Layer exists. Apps can be added there and each gets a report of
-what running it would take, and the phone can be asked the questions the design
-depends on. **Nothing opens an app yet.** The rest of Husk is unaffected either
-way.
+## Loading Java apps
+
+For Java apps the linker indexes each APK, then releases the whole-file
+mapping before starting the runtime threads. Dalvik reuses that index for
+`classes*.dex` and owns the resulting bytes. Stored files are read directly
+with `pread`, and compressed input is fed to zlib in 16 KiB chunks. File
+descriptors for stored assets still point at the original APK. Boot jars,
+other engines and independent class loader files retain their mapped path.
+
+The main and render threads first request their usual 256 MiB and 64 MiB
+stacks. If iOS refuses a reservation for lack of resources, startup halves
+the request down to 4 MiB. Dalvik checks the actual stack size on each thread.
+
+For Java apps, `/proc/self/cmdline` and the path for the PID returned by
+`android.os.Process.myPid()` expose the default process name as the package
+name followed by a NUL byte.
+
+DEX and JNI field references resolve by name and type descriptor, including
+inherited fields. An obfuscated class can use the same name for a boolean and
+an object. If a method invocation receives a low or misaligned reference, Dalvik logs
+the caller, register and target before raising a Java internal error.
+
+When multiple runtime DEX files define the same class, reflective lookups
+check the requested loader's namespace before the global class table.
 
 Sources read for this document, September 2026:
 

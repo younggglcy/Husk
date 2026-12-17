@@ -207,30 +207,41 @@ const char *tl_ld_queued_split(int i) { return i >= 0 && i < g_nsplits ? g_split
 /* The app's base APK, the first one added (its folder also holds what was downloaded with it: expansion files in obb/) */
 const char *tl_ld_main_apk(void) { return G.napks > 0 ? g_apk_paths[0] : NULL; }
 
-static bool add_one(const char *path)
+const tl_zip *tl_ld_apk_for_path(const char *path)
 {
-    for (int i = 0; i < G.napks; i++) if (!strcmp(g_apk_paths[i], path)) return true;     /* already there */
+    for (int i = 0; i < G.napks; i++)
+        if (!strcmp(g_apk_paths[i], path)) return &G.apks[i];
+    return NULL;
+}
+
+static bool add_one(const char *path, bool keep_mapping)
+{
+    if (tl_ld_apk_for_path(path)) return true;
     if (G.napks >= TL_LD_MAX_APKS) return false;
     char err[160];
     if (!tl_zip_open(&G.apks[G.napks], path, err, sizeof(err))) {
         tl_log_line("ld: cannot open %s: %s", path, err);
         return false;
     }
+    if (!keep_mapping) tl_zip_unmap(&G.apks[G.napks]);
     snprintf(g_apk_paths[G.napks], sizeof(g_apk_paths[0]), "%s", path);
     G.napks++;
     return true;
 }
 
-bool tl_ld_add_apk(const char *path)
+static bool add_apk(const char *path, bool keep_mapping)
 {
     bool first = G.napks == 0;
-    if (!add_one(path)) return false;
+    if (!add_one(path, keep_mapping)) return false;
     if (first)
         for (int i = 0; i < g_nsplits; i++) {
-            if (add_one(g_splits[i])) tl_log_line("ld: split %s", strrchr(g_splits[i], '/') ? strrchr(g_splits[i], '/') + 1 : g_splits[i]);
+            if (add_one(g_splits[i], keep_mapping)) tl_log_line("ld: split %s", strrchr(g_splits[i], '/') ? strrchr(g_splits[i], '/') + 1 : g_splits[i]);
         }
     return true;
 }
+
+bool tl_ld_add_apk(const char *path) { return add_apk(path, true); }
+bool tl_ld_add_java_apk(const char *path) { return add_apk(path, false); }
 
 void tl_ld_reset_session(void)
 {

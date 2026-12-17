@@ -22,6 +22,7 @@ bool husk_aosp_using(void);
 const char *husk_aosp_framework_path(const char *java_root, char *out, int cap);
 /* The running APK and the Metal surface, so WMS/AMS Binder replies are not zeros. */
 void husk_aosp_set_session(const char *package, int width, int height);
+const char *husk_aosp_package(void);
 
 #ifdef __cplusplus
 }

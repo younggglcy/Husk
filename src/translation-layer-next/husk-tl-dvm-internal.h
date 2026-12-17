@@ -95,6 +95,7 @@ struct dvm_class {
 /* ---- the interpreter, for its natives */
 dvm_class *dvm_class_of(tl_jclass *jc);
 tl_jclass *dvm_class_named(const char *jni_name);       /* load or find; NULL when nothing defines it */
+tl_jclass *dvm_class_for_loader(const char *name, jobj *loader);
 bool dvm_ensure_init(dvm_class *c);
 bool dvm_call(dvm_method *m, jobj *self, const jvalue *params, jvalue *ret);
 dvm_method *dvm_find_method(dvm_class *c, const char *name, const char *sig, bool want_static);

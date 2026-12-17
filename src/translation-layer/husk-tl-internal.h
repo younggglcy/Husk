@@ -88,15 +88,17 @@ typedef struct tl_zip {
     size_t         count;
 } tl_zip;
 
-/* Reads the central directory. The file stays mapped until tl_zip_close(). */
+/* Read the central directory. Before sharing the archive, callers may release
+ * the mapping and keep just the index and file descriptor. */
 bool tl_zip_open(tl_zip *z, const char *path, char *err, size_t errlen);
+void tl_zip_unmap(tl_zip *z);
+bool tl_zip_data_offset(const tl_zip *z, const tl_zip_entry *e, uint64_t *offset);
 void tl_zip_close(tl_zip *z);
 const tl_zip_entry *tl_zip_find(const tl_zip *z, const char *name);
 
 /*
- * An entry's bytes. A stored entry points straight into the mapping and
- * `*owned` is false; a deflated one is inflated into a buffer the caller must
- * free(), and `*owned` is true. Entries larger than `limit` are refused.
+ * Only stored entries in mapped files borrow the mapping. In all other
+ * cases the caller must free the returned buffer when `*owned` is true.
  */
 bool tl_zip_data(const tl_zip *z, const tl_zip_entry *e, size_t limit,
                  const uint8_t **out, size_t *out_len, bool *owned,

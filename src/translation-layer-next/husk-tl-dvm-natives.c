@@ -976,7 +976,7 @@ NAT(Class_classForName)
     if (!n) return npe("className");
     char jn[512]; snprintf(jn, sizeof(jn), "%s", n);
     for (char *p = jn; *p; p++) if (*p == '.') *p = '/';
-    tl_jclass *jc = dvm_class_named(jn);
+    tl_jclass *jc = dvm_class_for_loader(jn, a[2].l);
     if (!jc && (!strncmp(jn, "android/", 8) || !strncmp(jn, "java/", 5))) jc = tl_jni_find_declared(jn);
     if (!jc) return dvm_throw("java/lang/ClassNotFoundException", "%s", n);
     if (a[1].z && dvm_class_of(jc) && !dvm_ensure_init(dvm_class_of(jc))) return false;
@@ -1841,7 +1841,7 @@ NAT(VMCL_findLoaded)
     if (!n) { *ret = L(NULL); return true; }
     char jn[512]; snprintf(jn, sizeof(jn), "%s", n);
     for (char *p = jn; *p; p++) if (*p == '.') *p = '/';
-    tl_jclass *jc = dvm_class_named(jn);
+    tl_jclass *jc = dvm_class_for_loader(jn, a[0].l);
     *ret = L(jc ? jc->mirror : NULL);
     return true;
 }

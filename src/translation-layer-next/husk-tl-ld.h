@@ -37,6 +37,7 @@ typedef struct tl_lib tl_lib;
 /* Where libraries come from: the APKs' lib/arm64-v8a/ directories. */
 #define TL_LD_MAX_APKS 48   /* a big game ships a dozen asset-pack splits besides its config ones (Disney Speedstorm: 16) */
 bool tl_ld_add_apk(const char *path);
+bool tl_ld_add_java_apk(const char *path);
 /* Forget the current app's APKs and libraries so another app can load. Runtime (system) libraries stay. */
 void tl_ld_reset_session(void);
 /* A split APK of the app about to start; added right after its base APK, whichever engine adds that. */
@@ -46,6 +47,8 @@ const char *tl_ld_queued_split(int index);              /* NULL past the last */
 /* The APKs added, in order, for asset access; NULL past the last. */
 struct tl_zip;
 const struct tl_zip *tl_ld_apk_at(int index);
+/* Borrowed until tl_ld_reset_session, like tl_ld_apk_at. */
+const struct tl_zip *tl_ld_apk_for_path(const char *path);
 
 /* Bind every later import of `name` to `fn` instead of the library that defines it (the original is still reachable with tl_ld_sym). Call before the libraries load. */
 void tl_ld_interpose(const char *name, void *fn);

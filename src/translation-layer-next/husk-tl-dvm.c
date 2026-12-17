@@ -144,12 +144,11 @@ static bool dex_add(const uint8_t *b, size_t size, const char *label)
     return true;
 }
 
-/* Every classes*.dex in a jar/APK, or a plain .dex file. The data is kept for the life of the process. */
 /* Every jar and APK on the class path, for VMClassLoader.getBootClassPathEntries: libcore serves classpath resources
    (Class.getResourceAsStream) from these, as Android's boot class loader does from its jars. */
 static char *g_cp[64]; static int g_ncp, g_nboot_cp;
 int tl_dvm_class_path(const char **out, int max) { int n = g_ncp < max ? g_ncp : max; for (int i = 0; i < n; i++) out[i] = g_cp[i]; return n; }
-static bool open_path(const char *path)
+static bool open_path(const char *path, const tl_zip *archive)
 {
     { size_t pl = strlen(path); if (pl > 4 && strcmp(path + pl - 4, ".dex") && g_ncp < 64) { bool dup = false; for (int i = 0; i < g_ncp && !dup; i++) dup = !strcmp(g_cp[i], path); if (!dup) g_cp[g_ncp++] = strdup(path); } }
     size_t l = strlen(path);
@@ -162,28 +161,40 @@ static bool open_path(const char *path)
         fclose(f);
         return ok && dex_add(b, (size_t)n, path);
     }
-    tl_zip z; char err[160];
-    if (!tl_zip_open(&z, path, err, sizeof(err))) { tl_log_line("dvm: %s: %s", path, err); return false; }
+    tl_zip local; char err[160];
+    if (!archive) {
+        if (!tl_zip_open(&local, path, err, sizeof(err))) { tl_log_line("dvm: %s: %s", path, err); return false; }
+        archive = &local;
+    } else {
+        tl_log_line("dvm: reusing linker APK index (%zu bytes, %s)", archive->size, archive->map ? "mapped" : "pread");
+    }
     bool any = false, mapped = false;
     for (int i = 1; i < 100; i++) {
         char name[32];
         if (i == 1) snprintf(name, sizeof(name), "classes.dex"); else snprintf(name, sizeof(name), "classes%d.dex", i);
-        const tl_zip_entry *e = tl_zip_find(&z, name);
+        const tl_zip_entry *e = tl_zip_find(archive, name);
         if (!e) break;
         const uint8_t *data; size_t len; bool owned;
-        if (!tl_zip_data(&z, e, (size_t)1 << 30, &data, &len, &owned, err, sizeof(err))) continue;
+        if (!tl_zip_data(archive, e, (size_t)1 << 30, &data, &len, &owned, err, sizeof(err))) continue;
         /* A boot jar's stored dex (framework.jar's are 44 MB) is read where the jar is mapped: clean pages the system can drop,
            not a copy that counts against the phone's memory limit. Boot dexes live as long as the process; the app's are
            copied, since dropping an app frees them. */
         const uint8_t *copy;
-        if (!owned && g_nboot_dex < 0) { copy = data; mapped = true; }
-        else { uint8_t *c = malloc(len); memcpy(c, data, len); if (owned) free((void *)data); copy = c; }
+        if (owned) copy = data;
+        else if (g_nboot_dex < 0 && archive == &local) { copy = data; mapped = true; }
+        else {
+            uint8_t *c = malloc(len);
+            if (!c) { tl_log_line("dvm: cannot copy %s (%zu bytes)", name, len); break; }
+            memcpy(c, data, len);
+            copy = c;
+        }
         char label[96];
         const char *slash = strrchr(path, '/');
         snprintf(label, sizeof(label), "%s!%s", slash ? slash + 1 : path, name);
-        any |= dex_add(copy, len, label);
+        if (dex_add(copy, len, label)) any = true;
+        else if (owned || copy != data) free((void *)copy);
     }
-    if (!mapped) tl_zip_close(&z);          /* else the mapping stays: the dexes above point into it */
+    if (archive == &local && !mapped) tl_zip_close(&local);
     return any;
 }
 
@@ -601,19 +612,26 @@ dvm_method *dvm_find_virtual(tl_jclass *receiver, const char *name, const char *
     return abstract_hit;
 }
 
-dvm_field *dvm_find_field(dvm_class *c, const char *name, bool want_static)
+static dvm_field *find_field(dvm_class *c, const char *name, const char *type, bool want_static)
 {
     for (dvm_class *k = c; k; k = k->super) {
-        if (want_static) { for (int i = 0; i < k->nsf; i++) if (!strcmp(k->sf[i].name, name)) return &k->sf[i]; }
-        else for (int i = 0; i < k->ninf; i++) if (!strcmp(k->inf[i].name, name)) return &k->inf[i];
+        dvm_field *fields = want_static ? k->sf : k->inf;
+        int count = want_static ? k->nsf : k->ninf;
+        for (int i = 0; i < count; i++)
+            if (!strcmp(fields[i].name, name) && (!type || !strcmp(fields[i].type, type))) return &fields[i];
         if (want_static)
             for (int i = 0; i < k->nifaces; i++) {
                 dvm_class *ic = dvm_class_of(k->ifaces[i]);
-                dvm_field *f = ic ? dvm_find_field(ic, name, true) : NULL;
+                dvm_field *f = ic ? find_field(ic, name, type, true) : NULL;
                 if (f) return f;
             }
     }
     return NULL;
+}
+
+dvm_field *dvm_find_field(dvm_class *c, const char *name, bool want_static)
+{
+    return find_field(c, name, NULL, want_static);
 }
 
 /* ================================================================== objects */
@@ -1284,7 +1302,7 @@ static fref *resolve_fref(dvm_dex *d, uint32_t idx, bool is_static)
     const char *type = dex_type(d, rd16(fi + 2)), *name = dex_str(d, rd32(fi + 4));
     r->type = type[0] == '[' ? 'L' : type[0];
     dvm_class *c = dvm_class_of(cls);
-    if (c) r->df = dvm_find_field(c, name, is_static);
+    if (c) r->df = find_field(c, name, type, is_static);
     r->missing = !c && class_missing(cls);
     if (!r->df && !r->missing) r->hf = tl_jni_field(cls, name, type, is_static);
     r->cls = r->df ? r->df->cls->jc : cls;
@@ -1413,7 +1431,11 @@ static bool invoke_regs(dvm_method *caller, int kind, uint32_t midx, int count, 
         self = RL(regs, areg[ai++]);
         if (!self) return dvm_throw("java/lang/NullPointerException", "Attempt to invoke %s method '%s.%s%s' on a null object reference",
                                      kind == 4 ? "interface" : "virtual", r->cls->name, r->name, r->sig);
-        /* not an object at all (a bug elsewhere put something else in the register): say where, rather than crash on it */
+        if ((uintptr_t)self < 4096 || (uintptr_t)self % _Alignof(jobj)) {
+            tl_log_line("dvm: invalid receiver %p in v%u of %s.%s%s for %s.%s%s", (void *)self, areg[0],
+                        caller->cls->name, caller->name, caller->sig, r->cls->name, r->name, r->sig);
+            return dvm_throw("java/lang/InternalError", "not an object in v%u for %s.%s", areg[0], r->cls->name, r->name);
+        }
         if (self->kind > TL_K_OBJ_ARRAY || (self->kind != TL_K_CLASS && self->cls && (((uintptr_t)self->cls & 7) || !name_start_ok((unsigned char)self->cls->name[0])))) {
             tl_log_line("dvm: register v%u of %s.%s holds %p, not an object (kind %u, class %p \"%.40s\"), for %s.%s%s", areg[0], caller->cls->name, caller->name,
                         (void *)self, self->kind, (void *)self->cls, self->cls && !((uintptr_t)self->cls & 7) ? self->cls->name : "?", r->cls->name, r->name, r->sig);
@@ -2078,9 +2100,8 @@ static jvalue hook_invoke(void *method, jobj *self, bool nonvirtual, const jvalu
 }
 static bool hook_find_field(tl_jclass *jc, const char *name, const char *sig, bool is_static, tl_jclass **decl, uint32_t *slot)
 {
-    (void)sig;
     dvm_class *c = dvm_class_of(jc);
-    dvm_field *f = c ? dvm_find_field(c, name, is_static) : NULL;
+    dvm_field *f = c ? find_field(c, name, sig, is_static) : NULL;
     if (!f) return false;
     dvm_ensure_init(c);           /* GetFieldID too, as on ART */
     if (is_static) dvm_ensure_init(f->cls);
@@ -2110,7 +2131,7 @@ bool tl_dvm_start(const char *const *boot, int nboot)
     size_t k = 0;
     for (int i = 0; i < nboot && k < sizeof(g_dvm_boot_path); i++)
         k += (size_t)snprintf(g_dvm_boot_path + k, sizeof(g_dvm_boot_path) - k, "%s%s", i ? ":" : "", boot[i]);
-    for (int i = 0; i < nboot; i++) if (!open_path(boot[i])) tl_log_line("dvm: could not open %s", boot[i]);
+    for (int i = 0; i < nboot; i++) if (!open_path(boot[i], NULL)) tl_log_line("dvm: could not open %s", boot[i]);
     if (!cdef_find("java/lang/Object")) { tl_log_line("dvm: no java/lang/Object on the boot class path"); return false; }
     dvm_natives_init();
     tl_dvm = &k_hooks;
@@ -2128,7 +2149,7 @@ bool tl_dvm_start(const char *const *boot, int nboot)
 
 bool tl_dvm_defines_class(const char *jni_name) { return jni_name && cdef_find(jni_name) != NULL; }
 
-bool tl_dvm_add_apk(const char *apk) { return open_path(apk); }
+bool tl_dvm_add_apk(const char *apk) { return open_path(apk, tl_ld_apk_for_path(apk)); }
 
 /* ---- the app's class loader: what Class.getClassLoader says for the app's own classes (a PathClassLoader over its APKs, made by
  * husk.AppRunner), so code that reads resources through its class's loader, or checks a class came from its own loader, works */
@@ -2173,6 +2194,24 @@ void dvm_set_app_loader(jobj *loader)
 static struct { char *path; int first, count; } g_opened[256];
 static int g_nopened;
 static pthread_mutex_t g_open_lock = PTHREAD_MUTEX_INITIALIZER;
+
+tl_jclass *dvm_class_for_loader(const char *name, jobj *loader)
+{
+    if (loader) {
+        char key[540];
+        bool found = false;
+        pthread_mutex_lock(&g_open_lock);
+        for (int i = 0; i < g_ndex; i++) {
+            dvm_dex *d = g_dex[i];
+            if (!d->ns || d->loader != loader) continue;
+            snprintf(key, sizeof(key), "%s@%d", name, d->ns);
+            if (cdef_find(key)) { found = true; break; }
+        }
+        pthread_mutex_unlock(&g_open_lock);
+        if (found) return tl_jni_class(key);
+    }
+    return dvm_class_named(name);
+}
 
 static bool boot_dex(dvm_dex *d)
 {
@@ -2254,7 +2293,7 @@ static bool DexFile_open(jobj *self, const jvalue *a, jvalue *ret)
     if (first < 0) {
         int before = g_ndex;
         g_add_ns = ++g_next_ns;
-        bool ok = open_path(path);
+        bool ok = open_path(path, NULL);
         g_add_ns = 0;
         if (ok || g_ndex > before) { first = before; count = g_ndex - before; }
         if (first >= 0 && g_nopened < 256) { g_opened[g_nopened].path = strdup(path); g_opened[g_nopened].first = first; g_opened[g_nopened++].count = count; }

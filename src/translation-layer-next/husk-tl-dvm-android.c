@@ -13,6 +13,7 @@
 #include "husk-tl-dvm.h"
 
 #include <CoreFoundation/CoreFoundation.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -258,8 +259,8 @@ NAT(N_assetFd)
     const tl_zip *z = NULL;
     const tl_zip_entry *e = asset_find(tl_jni_string(a[0].l), &z);
     if (!e || e->method != 0) { *ret = J(-1); return true; }
-    const uint8_t *lh = z->map + e->local_offset;
-    uint64_t data = e->local_offset + 30 + (lh[26] | lh[27] << 8) + (lh[28] | lh[29] << 8);
+    uint64_t data;
+    if (!tl_zip_data_offset(z, e, &data)) { *ret = J(-1); return true; }
     int fd = z == tl_ld_apk_at(0) ? open(A.apk, O_RDONLY) : dup(z->fd);
     *ret = J(fd < 0 ? -1 : ((int64_t)fd << 40) | (int64_t)data);
     return true;
@@ -362,8 +363,8 @@ NAT(N_apkFileFd)
     const tl_zip *z = apk_n(a[0].i, &path);
     const tl_zip_entry *e = z && n ? tl_zip_find(z, n) : NULL;
     if (!e || e->method != 0) { *ret = J(-1); return true; }
-    const uint8_t *lh = z->map + e->local_offset;
-    uint64_t data = e->local_offset + 30 + (lh[26] | lh[27] << 8) + (lh[28] | lh[29] << 8);
+    uint64_t data;
+    if (!tl_zip_data_offset(z, e, &data)) { *ret = J(-1); return true; }
     int fd = path && path[0] ? open(path, O_RDONLY) : dup(z->fd);
     *ret = J(fd < 0 ? -1 : ((int64_t)fd << 40) | (int64_t)data);
     return true;
@@ -1160,6 +1161,24 @@ static void stub_lib(const char *name, uint64_t size, void *dir)
     if (stat(p, &st) != 0) { int fd = open(p, O_CREAT | O_WRONLY, 0755); if (fd >= 0) close(fd); }
 }
 
+static bool start_java_thread(pthread_t *thread, void *(*entry)(void *), const char *name, size_t mib)
+{
+    pthread_attr_t attr;
+    int rc = pthread_attr_init(&attr);
+    if (rc) return false;
+    for (;;) {
+        rc = pthread_attr_setstacksize(&attr, mib << 20);
+        if (!rc) rc = pthread_create(thread, &attr, entry, NULL);
+        if (!rc) break;
+        tl_log_line("javaapp: %s thread, %zu MiB stack: %s (%d)", name, mib, strerror(rc), rc);
+        if ((rc != EAGAIN && rc != ENOMEM) || mib <= 4) break;
+        mib /= 2;
+    }
+    pthread_attr_destroy(&attr);
+    if (!rc) tl_log_line("javaapp: started %s thread with %zu MiB stack", name, mib);
+    return rc == 0;
+}
+
 bool tl_javaapp_start(const tl_javaapp_config *cfg)
 {
     atomic_store(&A.ended, false);
@@ -1207,12 +1226,17 @@ bool tl_javaapp_start(const tl_javaapp_config *cfg)
     /* the environment every Android process starts with (TrustedCertificateStore builds paths from ANDROID_DATA) */
     setenv("ANDROID_DATA", "/data", 0); setenv("ANDROID_ROOT", "/system", 0); setenv("ANDROID_STORAGE", "/storage", 0);
     setenv("EXTERNAL_STORAGE", "/sdcard", 0); setenv("ANDROID_ASSETS", "/system/app", 0); setenv("BOOTCLASSPATH", "", 0);
-    if (!tl_ld_add_apk(cfg->apk_path)) return false;
+    if (!tl_ld_add_java_apk(cfg->apk_path)) return false;
     if (!tl_dvm_add_apk(cfg->apk_path)) return false;
     { char lib[1100]; snprintf(lib, sizeof(lib), "%s/lib", A.data); mkdir(lib, 0755); tl_ld_apk_libs(stub_lib, lib); }
-    { pthread_attr_t rt; pthread_attr_init(&rt); pthread_attr_setstacksize(&rt, 64u << 20); A.gl_thread_started = pthread_create(&A.gl_thread, &rt, gl_main, NULL) == 0; }
-    pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 256u << 20);
-    A.app_started = pthread_create(&A.app_thread, &at, app_main, NULL) == 0;
+    A.gl_thread_started = start_java_thread(&A.gl_thread, gl_main, "render", 64);
+    if (!A.gl_thread_started) return false;
+    A.app_started = start_java_thread(&A.app_thread, app_main, "main", 256);
+    if (!A.app_started) {
+        atomic_store(&A.ended, true);
+        pthread_join(A.gl_thread, NULL);
+        A.gl_thread_started = false;
+    }
     return A.app_started;
 }
 
