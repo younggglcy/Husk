@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.res.AssetManager;
 import android.content.res.Resources;
+import android.graphics.Canvas;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.TypedValue;
@@ -16,11 +17,43 @@ import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
 import android.view.WindowManagerImpl;
+import android.view.animation.AlphaAnimation;
+import android.view.animation.Animation;
+import android.view.animation.AnimationSet;
+import android.view.animation.Transformation;
+import android.widget.FrameLayout;
 import java.lang.reflect.Field;
 import java.util.List;
 import java.util.Map;
 
 public final class SingleTaskTest {
+    private static void checkExitAnimation() {
+        AnimationSet set = new AnimationSet(true);
+        StringBuilder events = new StringBuilder();
+        set.setAnimationListener(new Animation.AnimationListener() {
+            public void onAnimationStart(Animation a) { assert a == set; events.append('S'); }
+            public void onAnimationEnd(Animation a) { assert a == set; events.append('E'); }
+            public void onAnimationRepeat(Animation a) { throw new AssertionError(); }
+        });
+        for (long duration : new long[]{50, 100}) {
+            Animation fade = new AlphaAnimation(1, 0);
+            fade.setDuration(duration);
+            set.addAnimation(fade);
+        }
+        Transformation t = new Transformation();
+        set.initialize(100, 100, 100, 100);
+        assert set.getTransformation(1000, t);
+        assert set.getTransformation(1050, t);
+        assert !set.getTransformation(1100, t);
+        assert !set.getTransformation(1101, t);
+        assert events.toString().equals("SE") : "missing or repeated set callbacks: " + events;
+        set.start();
+        assert set.getTransformation(1200, t);
+        set.cancel();
+        set.cancel();
+        assert events.toString().equals("SESE");
+    }
+
     private static final class TouchView extends View {
         int downs;
         TouchView(Activity a) { super(a); }
@@ -28,6 +61,20 @@ public final class SingleTaskTest {
             if (e.getActionMasked() == MotionEvent.ACTION_DOWN) downs++;
             return true;
         }
+    }
+    private static void checkFadeFrame(Game game) {
+        FrameLayout parent = new FrameLayout(game);
+        int[] draws = {0};
+        View child = new View(game) {
+            public void draw(Canvas c) { draws[0]++; }
+        };
+        parent.addView(child);
+        child.startAnimation(new AlphaAnimation(1, 0));
+        Canvas canvas = new Canvas();
+        parent.draw(canvas);
+        assert draws[0] == 0 : "exit frame flashed at full opacity";
+        parent.draw(canvas);
+        assert draws[0] == 1 : "fade remained after the animation";
     }
     private static void tap(int x, int y) {
         assert ViewRoot.dispatchTouch(MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, x, y, 0));
@@ -83,6 +130,7 @@ public final class SingleTaskTest {
     public static void main(String[] args) throws Exception {
         Looper.prepareMainLooper();
         checkFloatingTheme();
+        checkExitAnimation();
         Handler handler = new Handler();
         field(AppRunner.class, "sHandler").set(null, handler);
         List<Activity> stack = (List<Activity>) field(AppRunner.class, "sStack").get(null);
@@ -93,6 +141,7 @@ public final class SingleTaskTest {
         Manifest.activities.add(c);
 
         Game game = new Game();
+        checkFadeFrame(game);
         game.setIntent(new Intent("original").setClassName("sample", c.name));
         field(Activity.class, "mVisibleFromClient").setBoolean(game, false);
         stack.add(game);

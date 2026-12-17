@@ -14,7 +14,17 @@ public abstract class Animation implements Cloneable {
     public Animation() { mInterpolator = new AccelerateDecelerateInterpolator(); }
     public Animation(android.content.Context c, android.util.AttributeSet a) { this(); }
     public void reset() { mInitialized = false; mStarted = false; mEnded = false; mRepeated = 0; mCycleFlip = false; mStartTime = -1; }
-    public void cancel() { if (mStarted && !mEnded) { mEnded = true; if (mListener != null) mListener.onAnimationEnd(this); } mStartTime = Long.MIN_VALUE; }
+    final void notifyStarted() {
+        if (mStarted || mEnded) return;
+        mStarted = true;
+        if (mListener != null) mListener.onAnimationStart(this);
+    }
+    final void notifyEnded() {
+        if (mEnded) return;
+        mEnded = true;
+        if (mListener != null) mListener.onAnimationEnd(this);
+    }
+    public void cancel() { if (mStarted) notifyEnded(); mStartTime = Long.MIN_VALUE; }
     public boolean isInitialized() { return mInitialized; }
     public void initialize(int w, int h, int pw, int ph) { reset(); mInitialized = true; }
     public void setInterpolator(android.content.Context c, int id) { setInterpolator(AnimationUtils.loadInterpolator(c, id)); }
@@ -61,14 +71,14 @@ public abstract class Animation implements Cloneable {
         boolean more = !expired;
         if (!mFillEnabled) t = Math.max(Math.min(t, 1), 0);
         if ((t >= 0 || mFillBefore) && (t <= 1 || mFillAfter)) {
-            if (!mStarted) { mStarted = true; if (mListener != null) mListener.onAnimationStart(this); }
+            notifyStarted();
             if (mFillEnabled) t = Math.max(Math.min(t, 1), 0);
             if (mCycleFlip) t = 1 - t;
             applyTransformation(mInterpolator.getInterpolation(t), out);
         }
         if (expired) {
             if (mRepeatCount == mRepeated || mStartTime == Long.MIN_VALUE) {
-                if (!mEnded) { mEnded = true; if (mListener != null) mListener.onAnimationEnd(this); }
+                notifyEnded();
             } else {
                 if (mRepeatCount > 0) mRepeated++;
                 if (mRepeatMode == REVERSE) mCycleFlip = !mCycleFlip;

@@ -1015,20 +1015,24 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
     /** As a parent draws a child: its position, transform, alpha and clip, then draw(). */
     void drawFromParent(Canvas c, ViewGroup parent) {
         boolean animating = false;
-        if (mAnimation != null) {
-            Animation a = mAnimation;
+        Animation a = mAnimation;
+        if (a != null) {
             if (!a.isInitialized()) { a.initialize(getWidth(), getHeight(), parent.getWidth(), parent.getHeight()); onAnimationStart(); }
             mAnimTx.clear();
             animating = a.getTransformation(android.view.animation.AnimationUtils.currentAnimationTimeMillis(), mAnimTx);
             if (animating) invalidateParent();
-            else if (!a.getFillAfter()) { mAnimation = null; onAnimationEnd(); }
+            else if (mAnimation == a && !a.getFillAfter()) {
+                mAnimation = null;
+                onAnimationEnd();
+                invalidateParent();
+            }
         }
         if (mVisibility != VISIBLE && !animating) return;
         int save = c.save();
         c.translate(mLeft, mTop);
         if (!hasIdentityMatrix()) c.concat(getMatrix());
         float alpha = mAlpha;
-        if (mAnimation != null) { if (!mAnimTx.getMatrix().isIdentity()) c.concat(mAnimTx.getMatrix()); alpha *= mAnimTx.getAlpha(); }
+        if (a != null) { if (!mAnimTx.getMatrix().isIdentity()) c.concat(mAnimTx.getMatrix()); alpha *= mAnimTx.getAlpha(); }
         if (alpha <= 0.002f) { c.restoreToCount(save); return; }
         int w = getWidth(), h = getHeight();
         if (parent.getClipChildren()) c.clipRect(0, 0, w, h);
@@ -1044,9 +1048,9 @@ public class View implements Drawable.Callback, KeyEvent.Callback {
         /* a view with a layer (software or hardware) draws into one of its own, as Android's: its blending (a DST_IN mask, a CLEAR)
            then stays inside it instead of reaching what is under it in the window */
         if (alpha < 0.998f || mLayerType != LAYER_TYPE_NONE) {
-            int a = Math.round(alpha * 255);
-            if (mLayerPaint != null) a = a * mLayerPaint.getAlpha() / 255;
-            c.saveLayerAlpha(0, 0, w, h, a);
+            int layerAlpha = Math.round(alpha * 255);
+            if (mLayerPaint != null) layerAlpha = layerAlpha * mLayerPaint.getAlpha() / 255;
+            c.saveLayerAlpha(0, 0, w, h, layerAlpha);
         }
         c.translate(-mScrollX, -mScrollY);
         draw(c);
