@@ -320,3 +320,13 @@ renderer clears each visible WebView rectangle to transparent before drawing
 the Android UI. This keeps menus above the page and the rest of the game
 visible around it. Android supplies top-left pixel coordinates. The GL
 scissor uses the bottom-left origin of the surface.
+
+### Returning to a singleTask activity
+
+Husk keeps one activity stack for a Java app. When a web or login screen
+starts an existing `singleTask` activity, Husk closes the screens above it
+and delivers the intent to `onNewIntent`. The original activity and its
+renderer stay together. A stopped activity restarts before delivery, while
+a paused activity can resume without a second `onStart`.
+Run `tests/translation-layer/run_single_task.sh` with JDK 17 to exercise
+both paths and a second intent while the game is already on top.

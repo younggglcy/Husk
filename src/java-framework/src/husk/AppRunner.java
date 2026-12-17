@@ -3,6 +3,7 @@ package husk;
 import android.app.Activity;
 import android.app.Application;
 import android.content.*;
+import android.content.pm.ActivityInfo;
 import android.content.pm.ProviderInfo;
 import android.os.Bundle;
 import android.os.Handler;
@@ -224,17 +225,28 @@ public final class AppRunner {
             if (intent.getComponent() == null) intent.setComponent(new ComponentName(Native.packageName(), c.name));
             sHandler.post(() -> {
                 try {
-                    if ((intent.getFlags() & Intent.FLAG_ACTIVITY_CLEAR_TOP) != 0) {
-                        for (int k = sStack.size() - 1; k >= 0; k--) if (startedAs(sStack.get(k)).equals(intent.getComponent().getClassName())) {
+                    boolean singleTask = c.launchMode == ActivityInfo.LAUNCH_SINGLE_TASK;
+                    int clearTask = Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK;
+                    if (singleTask && (intent.getFlags() & clearTask) == clearTask) {
+                        while (!sStack.isEmpty()) finishNow(top(), false);
+                    } else if (singleTask || (intent.getFlags() & Intent.FLAG_ACTIVITY_CLEAR_TOP) != 0) {
+                        for (int k = sStack.size() - 1; k >= 0; k--) {
                             Activity existing = sStack.get(k);
+                            if (existing.isFinishing() || !startedAs(existing).equals(intent.getComponent().getClassName())) continue;
                             while (top() != existing) finishNow(top(), false);
-                            existing.setIntent(intent);
-                            existing.huskActivityResult(-1, 0, null);
-                            if (!existing.isResumedHusk()) { existing.huskRestart(); existing.huskStart(); existing.huskResume(); }
+                            if (singleTask) {
+                                if (!existing.isStartedHusk()) { existing.huskRestart(); existing.huskStart(); }
+                                existing.huskNewIntent(intent);
+                                if (!existing.isFinishing() && !existing.isResumedHusk()) existing.huskResume();
+                            } else {
+                                existing.setIntent(intent);
+                                existing.huskActivityResult(-1, 0, null);
+                                if (!existing.isResumedHusk()) { existing.huskRestart(); existing.huskStart(); existing.huskResume(); }
+                            }
                             return;
                         }
                     }
-                    if ((intent.getFlags() & 0x20000000 /* SINGLE_TOP */) != 0 || c.launchMode == 1) {
+                    if ((intent.getFlags() & Intent.FLAG_ACTIVITY_SINGLE_TOP) != 0 || c.launchMode == ActivityInfo.LAUNCH_SINGLE_TOP) {
                         Activity t = top();
                         if (t != null && !t.isFinishing() && startedAs(t).equals(intent.getComponent().getClassName())) { t.huskNewIntent(intent); return; }
                     }

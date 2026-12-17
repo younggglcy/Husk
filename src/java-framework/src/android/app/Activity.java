@@ -171,12 +171,12 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     public void onSaveInstanceState(Bundle out, android.os.PersistableBundle p) { onSaveInstanceState(out); }
     protected void onRestoreInstanceState(Bundle state) {}
     protected void onNewIntent(Intent i) {}
-    /** A new intent for this activity (singleTop, or brought back by CLEAR_TOP): as Android, paused around onNewIntent when it is up. */
+    /** Deliver a new intent while paused, including when the target is already on top. */
     public void huskNewIntent(Intent i) {
         boolean up = isResumedHusk();
         if (up) huskPause();
         onNewIntent(i);
-        if (up) huskResume();
+        if (up && !isFinishing()) huskResume();
     }
     protected void onActivityResult(int request, int result, Intent data) {}
     public void onActivityReenter(int result, Intent data) {}
@@ -204,6 +204,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     public void registerActivityLifecycleCallbacks(Application.ActivityLifecycleCallbacks c) { mLifecycleCallbacks.add(c); }
     public void unregisterActivityLifecycleCallbacks(Application.ActivityLifecycleCallbacks c) { mLifecycleCallbacks.remove(c); }
     public boolean isResumed() { return mResumed; }
+    public final boolean isStartedHusk() { return mStarted; }
     public final boolean isResumedHusk() { return mResumed; }
     public boolean isFinishing() { return mFinished; }
     public boolean isDestroyed() { return mDestroyed; }
