@@ -45,7 +45,7 @@ the caller, register and target before raising a Java internal error.
 When multiple runtime DEX files define the same class, reflective lookups
 check the requested loader's namespace before the global class table.
 
-Run the allocation and directory tests on an Apple Silicon Mac from
+Run the allocation, directory and bitmap tests on an Apple Silicon Mac from
 the repository root. Pass a ZIP or APK to also compare reads before and
 after unmapping the archive.
 

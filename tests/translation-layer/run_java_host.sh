@@ -4,7 +4,7 @@ set -eu
 cd "$(dirname "$0")/../.."
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-for name in jni_oom readdir; do
+for name in jni_oom readdir bitmap_array; do
     clang -O1 -g -Wl,-dead_strip -ffunction-sections -fdata-sections \
         -Isrc/translation-layer-next -Isrc/translation-layer -Isrc \
         "tests/translation-layer/${name}_test.c" src/translation-layer/husk-tl-zip.c -lz -o "$out/$name"
