@@ -86,11 +86,14 @@ public class Window {
         if (mFloating) {
             if (!mLayoutSet) { mAttrs.width = WindowManager.LayoutParams.WRAP_CONTENT; mAttrs.height = WindowManager.LayoutParams.WRAP_CONTENT; }
             if (!mGravitySet) mAttrs.gravity = Gravity.CENTER;
-            if (a.getBoolean(husk.S.Window_backgroundDimEnabled, true)) { mAttrs.flags |= WindowManager.LayoutParams.FLAG_DIM_BEHIND; mAttrs.dimAmount = a.getFloat(husk.S.Window_backgroundDimAmount, 0.6f); }
+            if (!mDimFlagSet && a.getBoolean(husk.S.Window_backgroundDimEnabled, true))
+                mAttrs.flags |= WindowManager.LayoutParams.FLAG_DIM_BEHIND;
+            if (!mDimAmountSet) mAttrs.dimAmount = a.getFloat(husk.S.Window_backgroundDimAmount, 0.6f);
         }
         a.recycle();
     }
     private boolean mStatusBarColorSet, mNavigationBarColorSet, mBackgroundSet, mSoftInputSet, mLayoutSet, mGravitySet;
+    private boolean mDimFlagSet, mDimAmountSet;
     public final Context getContext() { return mContext; }
     public final TypedArray getWindowStyle() { return mContext.obtainStyledAttributes(husk.S.Window); }
     public void setCallback(Callback cb) { mCallback = cb; }
@@ -105,7 +108,11 @@ public class Window {
     private void dispatchAttrs() { if (mCallback != null) mCallback.onWindowAttributesChanged(mAttrs); if (mDecor != null) { husk.ViewRoot r = husk.ViewRoot.of(mDecor); if (r != null) r.setLayoutParams(mAttrs); mDecor.requestApplyInsets(); } }
     public void addFlags(int f) { setFlags(f, f); }
     public void clearFlags(int f) { setFlags(0, f); }
-    public void setFlags(int f, int mask) { mAttrs.flags = (mAttrs.flags & ~mask) | (f & mask); dispatchAttrs(); }
+    public void setFlags(int f, int mask) {
+        if ((mask & WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0) mDimFlagSet = true;
+        mAttrs.flags = (mAttrs.flags & ~mask) | (f & mask);
+        dispatchAttrs();
+    }
     public void addPrivateFlags(int f) {}
     public void setLayout(int w, int h) { mLayoutSet = true; mAttrs.width = w; mAttrs.height = h; dispatchAttrs(); }
     public void setGravity(int g) { mGravitySet = true; mAttrs.gravity = g; dispatchAttrs(); }
@@ -113,7 +120,7 @@ public class Window {
     public void setFormat(int f) { mAttrs.format = f; }
     public void setWindowAnimations(int a) { mAttrs.windowAnimations = a; }
     public void setSoftInputMode(int m) { mSoftInputSet = true; mAttrs.softInputMode = m; }
-    public void setDimAmount(float a) { mAttrs.dimAmount = a; dispatchAttrs(); }
+    public void setDimAmount(float a) { mDimAmountSet = true; mAttrs.dimAmount = a; dispatchAttrs(); }
     public void setBackgroundBlurRadius(int r) {}
     public void setElevation(float e) {}
     public float getElevation() { return 0; }

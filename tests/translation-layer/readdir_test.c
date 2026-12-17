@@ -33,8 +33,26 @@ static void check_jar(const char *path)
     tl_zip_close(&linker_zip);
 }
 
+static void check_relocated_paths(void)
+{
+    const char *old = "/var/mobile/Containers/Data/Application/11111111-1111-1111-1111-111111111111";
+    const char *data = "/private/var/mobile/Containers/Data/Application/22222222-2222-2222-2222-222222222222/Documents/TranslationLayer/game/java-data";
+    char buf[512], path[512], expected[512];
+    snprintf(path, sizeof(path), "%s/Documents/TranslationLayer/game/java-data/icons/icon.png", old);
+    snprintf(expected, sizeof(expected), "%s/icons/icon.png", data);
+    assert(relocated_path(path, data, buf, sizeof(buf)) && !strcmp(buf, expected));
+    assert(!relocated_path(path, data, buf, 8));
+    assert(!relocated_path(expected, data, buf, sizeof(buf)));
+    const char *other[] = {"other/java-data/test", "game/java-data2/test", "game/java-data/../test", "game/java-data/sub/.."};
+    for (int i = 0; i < 4; i++) {
+        snprintf(path, sizeof(path), "%s/Documents/TranslationLayer/%s", old, other[i]);
+        assert(!relocated_path(path, data, buf, sizeof(buf)));
+    }
+}
+
 int main(int argc, char **argv)
 {
+    check_relocated_paths();
     assert(!strcmp(lib_leaf("/app/lib/arm64/liba.so", "/app"), "liba.so"));
     assert(!strcmp(lib_leaf("/app/lib/arm/libb.so", "/app"), "libb.so"));
     assert(!strcmp(lib_leaf("/app/lib/libc.so", "/app"), "libc.so"));

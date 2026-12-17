@@ -18,6 +18,7 @@ const char *tl_ld_main_apk(void);
 #include "husk-tl-binder.h"
 
 #include <ctype.h>
+#include <uuid/uuid.h>
 #include <dirent.h>
 #include <errno.h>
 #include <execinfo.h>
@@ -189,9 +190,42 @@ void tl_set_system_fonts_dir(const char *dir) { snprintf(g_sysfonts, sizeof(g_sy
 static char g_extrafonts[1024];
 void tl_set_extra_fonts_dir(const char *dir) { snprintf(g_extrafonts, sizeof(g_extrafonts), "%s", dir ? dir : ""); }
 
+/* iOS may move the data container on an app update. A guest can have
+ * cached absolute paths, including the old container UUID. */
+static const char *container_suffix(const char *path)
+{
+    static const char prefix[] = "/var/mobile/Containers/Data/Application/";
+    if (!strncmp(path, "/private/", 9)) path += 8;
+    if (strncmp(path, prefix, sizeof(prefix) - 1)) return NULL;
+    path += sizeof(prefix) - 1;
+    if (strcspn(path, "/") != 36 || path[36] != '/') return NULL;
+    char id[37];
+    memcpy(id, path, 36);
+    id[36] = 0;
+    uuid_t uuid;
+    return uuid_parse(id, uuid) == 0 ? path + 36 : NULL;
+}
+
+static const char *relocated_path(const char *path, const char *data, char *buf, size_t n)
+{
+    const char *old = container_suffix(path);
+    if (!old) return NULL;
+    const char *current = container_suffix(data);
+    if (!current || !memcmp(old - 36, current - 36, 36)) return NULL;
+    size_t len = strlen(current);
+    if (strncmp(old, current, len) || (old[len] && old[len] != '/')) return NULL;
+    const char *tail = old + len;
+    for (const char *p = tail; *p; p++)
+        if (!strncmp(p, "/..", 3) && (!p[3] || p[3] == '/')) return NULL;
+    if (strlen(data) + strlen(tail) >= n) return NULL;
+    snprintf(buf, n, "%s%s", data, tail);
+    return buf;
+}
+
 const char *tl_path_resolve(const char *path, char *buf, size_t n)
 {
     if (!path) return path;
+    if (path[0] == '/' && (path[1] == 'v' || path[1] == 'p') && relocated_path(path, g_data_dir, buf, n)) return buf;
     if (g_sysfonts[0]) {
         const char *font_suffix = NULL;
         if (!strncmp(path, "/system/fonts", 13) && (path[13] == 0 || path[13] == '/'))

@@ -28,6 +28,11 @@ layouts, even when the host app uses the same resource IDs. Resource
 tables and asset streams belong to that manager. The framework table
 remains shared. File descriptor access still uses the installed APKs.
 
+After an iOS app update the data container UUID can change. Husk
+resolves cached absolute paths under the same game's data directory
+against the current container. Paths for other games and paths with
+parent-directory components are excluded from this remapping.
+
 The `jar:file:` handlers for stat, directory listing and extraction reuse the
 linker's index. For a separate archive the cache holds an index and a file
 descriptor. Each operation selects the archive again under the cache lock.
@@ -355,7 +360,14 @@ state until destruction. `WindowManagerImpl.mGlobal.mViews` publishes
 a snapshot of the attached root views in drawing order when a window
 opens or closes. These windows stay inside the game.
 
+A window with `FLAG_NOT_FOCUSABLE` receives touches inside its bounds
+and lets outside touches reach windows below it. A focusable modal dialog
+continues to block outside touches. Applying a floating window's theme
+preserves an explicit dim amount and an explicit choice to clear
+`FLAG_DIM_BEHIND`.
+
 Run `tests/translation-layer/run_single_task.sh` with JDK 17 to exercise
-both paths, repeated intents, activity records, window snapshots and
-isolation of additional APK resources. The first draw of a dialog logs
+both paths, repeated intents, activity records, window snapshots,
+floating window dim and touch behavior, and isolation of additional
+APK resources. The first draw of a dialog logs
 its class and bounds without recording any text from the window.
