@@ -5,6 +5,62 @@ import QuartzCore
 import AVFoundation
 import UniformTypeIdentifiers
 
+final class JavaKeyboardField: UITextField, UITextFieldDelegate {
+    private var updatingMarkedText = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        delegate = self
+        textColor = .clear
+        tintColor = .clear
+        isAccessibilityElement = false
+        autocorrectionType = .no
+        spellCheckingType = .no
+        smartQuotesType = .no
+        smartDashesType = .no
+        smartInsertDeleteType = .no
+        addTarget(self, action: #selector(commitIfReady), for: .editingChanged)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool { false }
+
+    override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
+        updatingMarkedText = true
+        super.setMarkedText(markedText, selectedRange: selectedRange)
+        updatingMarkedText = false
+    }
+
+    override func unmarkText() {
+        super.unmarkText()
+        commitIfReady()
+    }
+
+    @objc private func commitIfReady() {
+        guard !updatingMarkedText, markedTextRange == nil, let value = text, !value.isEmpty else { return }
+        text = ""
+        husk_java_insert_text(value)
+    }
+
+    override func insertText(_ text: String) {
+        if text == "\n", markedTextRange == nil { husk_java_text_action() }
+        else { super.insertText(text) }
+    }
+
+    override func deleteBackward() {
+        if markedTextRange != nil || hasText { super.deleteBackward() }
+        else { husk_java_delete_backward() }
+    }
+
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        husk_java_text_action()
+        return false
+    }
+
+    func textFieldDidEndEditing(_ textField: UITextField) { text = "" }
+}
+
 /// The engines the native runtime drives. Both draw into a CAMetalLayer through ANGLE. Starting a different APK
 /// stops the current session first.
 enum TLNativeEngine {
@@ -112,6 +168,7 @@ final class TLUnityUIView: UIView, UIKeyInput {
             TLUnityUIView.installGameActivityKeyboardHandler()
         } else if engine == .java {
             TLUnityUIView.cocosView = self
+            addSubview(javaKeyboard)
             TLUnityUIView.installJavaHandlers()
             // Android's back gesture: a swipe in from the left edge.
             let back = UIScreenEdgePanGestureRecognizer(target: self, action: #selector(edgeSwiped(_:)))
@@ -187,7 +244,7 @@ final class TLUnityUIView: UIView, UIKeyInput {
         if engine == .java {
             let k = contentScaleFactor, inset = windowed ? UIEdgeInsets.zero : window.safeAreaInsets
             husk_java_set_insets(Int32(inset.left * k), Int32(inset.top * k), Int32(inset.right * k), Int32(inset.bottom * k), Int32((covered * k).rounded()))
-            if hiding, isFirstResponder == false { husk_java_keyboard_closed() }
+            if hiding, !javaKeyboard.isFirstResponder { husk_java_keyboard_closed() }
             return
         }
         husk_flutter_set_keyboard_inset(Int32((covered * contentScaleFactor).rounded()))
@@ -244,7 +301,7 @@ final class TLUnityUIView: UIView, UIKeyInput {
             statsTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in self?.updateStats() }
         } else {
             husk_unity_set_paused(true)
-            if isFirstResponder { resignFirstResponder() }
+            if keyboardResponder.isFirstResponder { keyboardResponder.resignFirstResponder() }
         }
         setNeedsLayout()
     }
@@ -341,7 +398,9 @@ final class TLUnityUIView: UIView, UIKeyInput {
 
     /// A game asks for the keyboard when its text field is tapped. The keyboard belongs to this view; what it types goes
     /// to the game, and a strip above the keyboard shows the text, because in landscape the keyboard covers the game's field.
-    override var canBecomeFirstResponder: Bool { engine == .cocos || engine == .sdl || engine == .minecraft || engine == .flutter || engine == .java || engine == .unity }
+    private lazy var javaKeyboard = JavaKeyboardField(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+    private var keyboardResponder: UIView { engine == .java ? javaKeyboard : self }
+    override var canBecomeFirstResponder: Bool { engine == .cocos || engine == .sdl || engine == .minecraft || engine == .flutter || engine == .unity }
     var hasText: Bool { true }
     var autocorrectionType: UITextAutocorrectionType = .no
     var autocapitalizationType: UITextAutocapitalizationType = .none
@@ -385,11 +444,20 @@ final class TLUnityUIView: UIView, UIKeyInput {
     var openedByHand = false
 
     /// Whether the screen's keyboard button can do anything for this engine.
-    var offersKeyboardButton: Bool { canBecomeFirstResponder }
+    var offersKeyboardButton: Bool { keyboardResponder.canBecomeFirstResponder }
 
     /// The keyboard button: opens the keyboard when it is away (for an app that never asks for it), puts it away when it is up.
     func toggleKeyboardByHand() {
-        if isFirstResponder { _ = resignFirstResponder(); return }
+        if keyboardResponder.isFirstResponder { _ = keyboardResponder.resignFirstResponder(); return }
+        if engine == .java {
+            javaKeyboard.keyboardType = .default
+            javaKeyboard.returnKeyType = .default
+            javaKeyboard.isSecureTextEntry = false
+            javaKeyboard.autocapitalizationType = .none
+            javaKeyboard.autocorrectionType = .no
+            javaKeyboard.becomeFirstResponder()
+            return
+        }
         openedByHand = true
         keyboardType = .default
         isSecureTextEntry = false
@@ -427,11 +495,6 @@ final class TLUnityUIView: UIView, UIKeyInput {
 
     func insertText(_ text: String) {
         if openedByHand, engine == .sdl { pressSDLKeys(text); return }
-        if engine == .java {
-            // The app's own text field shows what is typed; Return is the field's action (a new line in a multi-line one).
-            if text == "\n" { husk_java_text_action() } else { husk_java_insert_text(text) }
-            return
-        }
         if engine == .flutter {
             // Flutter's field draws the text itself: no strip over the keyboard, and Return is the field's action.
             if text == "\n", !husk_flutter_text_multiline() { husk_flutter_text_action() } else { husk_flutter_insert_text(text) }
@@ -454,7 +517,6 @@ final class TLUnityUIView: UIView, UIKeyInput {
 
     func deleteBackward() {
         if openedByHand, engine == .sdl { husk_sdl_key(67, 1); husk_sdl_key(67, 0); return }   // KEYCODE_DEL
-        if engine == .java { husk_java_delete_backward(); return }
         if engine == .flutter { husk_flutter_delete_backward(); return }
         if engine == .unity { husk_unity_delete_backward() }
         if !typed.isEmpty { typed.removeLast() }
@@ -506,7 +568,8 @@ final class TLUnityUIView: UIView, UIKeyInput {
     static func installJavaHandlers() {
         husk_java_set_host({ show, inputType, imeOptions in
             DispatchQueue.main.async {
-                guard let view = TLUnityUIView.cocosView, view.engine == .java else { return }
+                guard let host = TLUnityUIView.cocosView, host.engine == .java else { return }
+                let view = host.javaKeyboard
                 guard show != 0 else { view.resignFirstResponder(); return }
                 let cls = inputType & 0xF, variation = inputType & 0xFF0
                 switch cls {
@@ -527,7 +590,7 @@ final class TLUnityUIView: UIView, UIKeyInput {
                 let caps = inputType & 0x7000
                 view.autocapitalizationType = cls != 1 || view.isSecureTextEntry ? .none : caps & 0x1000 != 0 ? .allCharacters : caps & 0x2000 != 0 ? .words : caps & 0x4000 != 0 ? .sentences : .none
                 view.autocorrectionType = cls == 1 && inputType & 0x8000 != 0 ? .yes : .no
-                view.openedByHand = false; if view.isFirstResponder { view.reloadInputViews() } else { view.becomeFirstResponder() }
+                if view.isFirstResponder { view.reloadInputViews() } else { view.becomeFirstResponder() }
             }
         }, { text in
             guard let text else { return }

@@ -304,3 +304,11 @@ on hardware.
 
   `fuzz.c` is a libFuzzer harness for the two parsers. Neither has crashed in
   300,000 runs under ASan and UBSan.
+
+### Java text input on iOS
+
+The Java runtime uses a UIKit text field for keyboard composition. With a
+Pinyin keyboard, type `ni` and select `你` in a field that accepts Chinese.
+The Android editor should receive `你` once, with no intermediate Latin
+letters. Backspace during composition edits the pending text. After a commit,
+backspace and Return go to the Android input connection.
