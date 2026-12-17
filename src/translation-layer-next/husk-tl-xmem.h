@@ -52,6 +52,10 @@ bool tl_xmem_contains(const void *p);
 /* Whether an address is in the executable view specifically. */
 bool tl_xmem_is_rx(const void *p);
 
+/* Guest mprotect on an image's writable view. Lookup is signal-safe. */
+bool tl_xmem_set_guest_exec(const void *p, size_t bytes, bool exec);
+void *tl_xmem_guest_exec(const void *pc);
+
 /* Make bytes written through the RW view visible to instruction fetch. */
 void tl_xmem_flush(const void *rx, size_t bytes);
 

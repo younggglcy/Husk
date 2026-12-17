@@ -81,8 +81,28 @@ static void check_binding(void)
     assert(!t_scene.size);
 }
 
+static void check_heap_hint(void)
+{
+    static unsigned char pages[5 * 4096];
+    void *next = pages + 4 * 4096;
+    anon_add(pages, 4 * 4096, &game);
+    assert(anon_continuation(next, &game));
+    assert(!anon_continuation(next, &module));
+    assert(!anon_continuation(next, NULL));
+    assert(!anon_continuation(pages + 4096, &game));
+    anon_remove((uintptr_t)pages + 4096, 4096);
+    assert(anon_continuation(next, &game));
+    assert(!anon_continuation(pages + 2 * 4096, &game));
+    anon_remove((uintptr_t)pages, sizeof(pages));
+    assert(!anon_continuation(next, &game));
+    anon_add(pages, 4 * 4096, NULL);
+    assert(!anon_continuation(next, &game));
+    anon_remove((uintptr_t)pages, sizeof(pages));
+}
+
 int main(void)
 {
+    check_heap_hint();
     check_module_exit();
     check_binding();
     check_scene_time();

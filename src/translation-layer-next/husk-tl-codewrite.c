@@ -16,7 +16,6 @@
  * Patching happens a few hundred times while a mod loader starts, so a fault per store costs nothing that shows. Off unless
  * a driver turns it on (tl_codewrite_enable), so no other game's crash ever passes through here.
  */
-#define _XOPEN_SOURCE 700
 #define _DARWIN_C_SOURCE
 #include "husk-tl-codewrite.h"
 
@@ -197,7 +196,10 @@ static void on_fault(int sig, siginfo_t *info, void *uc)
          * lands on the copy of .text, which is not mapped executable. Run the same offset
          * in the signed image. Must not decode the instruction at the faulting PC first:
          * that address is often unmapped. */
-        void *exec = tl_ld_aot_exec((const void *)(uintptr_t)u->uc_mcontext->__ss.__pc);
+        const void *pc = (const void *)(uintptr_t)u->uc_mcontext->__ss.__pc;
+        void *exec = tl_ld_aot_exec(pc);
+        if (!exec && info && info->si_addr == pc)
+            exec = tl_xmem_guest_exec(pc);
         if (exec) {
             u->uc_mcontext->__ss.__pc = (uint64_t)(uintptr_t)exec;
             g_emulated++;

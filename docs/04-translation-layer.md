@@ -20,7 +20,34 @@ Husk checks the base APK and its splits for ARM libraries. The directory
 in `ApplicationInfo.nativeLibraryDir` and the library paths in
 `/proc/self/maps` use `lib/arm64` for arm64-v8a or `lib/arm` for 32-bit ARM.
 Apps without ARM libraries keep the plain `lib` directory. A library stub
-resolves to the matching ABI entry in the APK that supplies it.
+resolves to the matching ABI entry in the APK that supplies it. Read-only
+`fopen` and `freopen` use a seekable copy of the entry in the APK cache
+so a successful open of the stub exposes the full library. Write and
+update modes keep their original paths.
+
+Some native modules build callbacks in their own data segment. On a
+dual-mapped JIT image their function pointers can still name the writable
+view after guest `mprotect`. Husk tracks explicit execute requests on
+4 KiB guest pages inside a single loaded image. An instruction fetch
+fault at such an address resumes at the same offset in the executable
+view. Host permissions stay unchanged. Removing guest execute permission
+on that range clears the corresponding entries.
+
+LuaJIT also uses anonymous read/write mappings for its heap. When
+the same mapping call site requests the exact end of an existing
+private read/write allocation as its next hint, Husk keeps the new
+allocation on the normal writable path even if the hint is near the
+JIT region. Otherwise a garbage collection pass can fault on each
+write to an ordinary Lua object. Independent near-code requests still
+use the JIT region. When checking this on a phone, watch for frames
+continuing after the game receives its first server reply. In Time
+Profiler, sustained signal handling under Lua loading or GC indicates
+that data pages are still being treated as code.
+
+On an Apple Silicon Mac, `sh tests/translation-layer/run_java_host.sh`
+exercises a callback across the two views and checks page boundaries
+and revocation. Pass an APK containing `lib/arm64-v8a/libgame.so` to
+also verify the stream's ELF header and length against its ZIP entry.
 
 For a Java app, both `/proc/self/maps` and `/proc/<pid>/maps` list
 libraries loaded from the APK under `/data/data/<package>/lib/<isa>`.
@@ -54,6 +81,12 @@ just below that limit and passes long pauses through unscaled.
 To check on device, compare the progress of the same timed Cocos action
 against host monotonic time at 1× and at the selected rate. Check input
 after the worker exits and again after switching back to 1×.
+
+For the GH plugin, check native initialization and story behavior
+separately. A successful offset lookup and hook registration must be
+followed by sustained rendering. Verify a known dialogue in gameplay
+without tapping through it. Frame rate and speed selection alone do
+not establish whether the plugin skipped a dialogue.
 
 For a DEX opened at run time, `System.loadLibrary` asks the caller's class
 loader for a path. On first load an explicit file takes precedence over an

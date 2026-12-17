@@ -4,6 +4,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,9 +30,14 @@ void tl_log_line(const char *fmt, ...);
 static struct {
     uint8_t *rx, *rw;
     size_t size, used;
+    atomic_uchar *guest_exec;
     bool open, shared;
     pthread_mutex_t lock;
 } g_x = { .lock = PTHREAD_MUTEX_INITIALIZER };
+
+/* Android guests may protect individual 4 KiB subpages on a 16 KiB host. */
+enum { GUEST_PAGE = 4096 };
+_Static_assert(ATOMIC_CHAR_LOCK_FREE == 2, "signal handler requires lock-free lookup");
 
 #if defined(__APPLE__)
 /*
@@ -279,6 +285,7 @@ bool tl_xmem_open(size_t host_bytes, char *err, size_t errlen)
         char local[160] = "";
         ok = open_platform(host_bytes, local, sizeof(local));
         if (ok) {
+            g_x.guest_exec = calloc(g_x.size / GUEST_PAGE, sizeof(*g_x.guest_exec));
             g_x.open = true;
         } else if (err && errlen) {
             snprintf(err, errlen, "%s", local);
@@ -334,6 +341,27 @@ bool tl_xmem_is_rx(const void *p)
 {
     const uint8_t *b = p;
     return g_x.open && b >= g_x.rx && b < g_x.rx + g_x.size;
+}
+
+bool tl_xmem_set_guest_exec(const void *p, size_t bytes, bool exec)
+{
+    size_t off = (uintptr_t)p - (uintptr_t)g_x.rw;
+    if (!g_x.guest_exec || !bytes || off % GUEST_PAGE || off >= g_x.size || bytes > g_x.size - off) return false;
+    pthread_mutex_lock(&g_x.lock);
+    bool allocated = off + bytes <= g_x.used;
+    pthread_mutex_unlock(&g_x.lock);
+    if (!allocated) return false;
+    if (exec) tl_xmem_flush(g_x.rx + off, bytes);
+    for (size_t i = off; i < off + bytes; i += GUEST_PAGE)
+        atomic_store_explicit(&g_x.guest_exec[i / GUEST_PAGE], exec, memory_order_release);
+    return true;
+}
+
+void *tl_xmem_guest_exec(const void *pc)
+{
+    size_t off = (uintptr_t)pc - (uintptr_t)g_x.rw;
+    if (!g_x.guest_exec || off >= g_x.size || off % 4) return NULL;
+    return atomic_load_explicit(&g_x.guest_exec[off / GUEST_PAGE], memory_order_acquire) ? g_x.rx + off : NULL;
 }
 
 void tl_xmem_flush(const void *rx, size_t bytes)

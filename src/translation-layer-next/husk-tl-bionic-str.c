@@ -35,6 +35,7 @@ bool tl_xmem_contains(const void *p);
 
 const char *tl_path_resolve(const char *path, char *buf, size_t n);   /* husk-tl-bionic-io.c */
 int tl_synth_open(const char *path);
+const char *tl_stdio_path(const char *path, const char *mode, char *buf, size_t n);
 int tl_atomic_open(const char *real, int dflags, unsigned mode);
 void tl_atomic_closed(int fd);
 void tl_atomic_abandon(int fd);
@@ -242,7 +243,8 @@ static void *b_fopen(const char *path, const char *mode)
     char buf[1024];
     int sfd = tl_synth_open(path);
     if (sfd >= 0) return fdopen(sfd, mode[0] == 'r' ? "r" : "r");
-    const char *real = tl_path_resolve(path, buf, sizeof(buf));
+    const char *real = tl_stdio_path(path, mode, buf, sizeof(buf));
+    if (!real) return NULL;
     TL_ERRNO_BEGIN();
     FILE *f = NULL;
     /* "w" and "w+" rewrite a file: done crash-safe, as open(O_TRUNC) is (tl_atomic_open). */
@@ -263,7 +265,9 @@ static void *b_freopen(const char *path, const char *mode, void *stream)
     FILE *f = map_stream(stream);
     if (is_log_stream(f) || f == stdin) return stream;
     char buf[1024];
-    TL_ERRNO_BEGIN(); FILE *r = freopen(tl_path_resolve(path, buf, sizeof(buf)), mode, f); TL_ERRNO_END();
+    const char *real = tl_stdio_path(path, mode, buf, sizeof(buf));
+    if (!real) return NULL;
+    TL_ERRNO_BEGIN(); FILE *r = freopen(real, mode, f); TL_ERRNO_END();
     return r;
 }
 static void *b_fdopen(int fd, const char *mode) { TL_ERRNO_BEGIN(); FILE *f = fdopen(fd, mode); TL_ERRNO_END(); return f; }

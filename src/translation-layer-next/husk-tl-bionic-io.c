@@ -531,6 +531,17 @@ static const char *jar_inflated(const jar_entry *j, char *buf, size_t n)
     return buf;
 }
 
+const char *tl_stdio_path(const char *path, const char *mode, char *buf, size_t n)
+{
+    const char *real = tl_path_resolve(path, buf, n);
+    if (!real || mode[0] != 'r' || strchr(mode, '+')) return real;
+    jar_entry jar;
+    if (!lib_standin(real, &jar)) return real;
+    const char *cached = jar_inflated(&jar, buf, n);
+    if (!cached) tl_set_guest_errno(EIO);
+    return cached;
+}
+
 /* ----------------------------------------------------------- open & friends */
 
 /* Linux arm64 open flags -> Darwin. */
@@ -1212,18 +1223,39 @@ static int prot_filter(int prot, const char *what)
  * replaced with fresh ones at the same protection instead.
  */
 #define MAX_ANON 4096
-static struct { uintptr_t addr; size_t len; } g_anon[MAX_ANON];
+static struct { uintptr_t addr; size_t len; const void *rw_site; } g_anon[MAX_ANON];
 static int g_nanon;
 static pthread_mutex_t g_anon_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static void anon_remove(uintptr_t addr, size_t len);
 
-static void anon_add(void *addr, size_t len)
+static void anon_add(void *addr, size_t len, const void *rw_site)
 {
     anon_remove((uintptr_t)addr, len);                       /* replace what this overlaps, keeping the parts outside it */
     pthread_mutex_lock(&g_anon_lock);
-    if (g_nanon < MAX_ANON) { g_anon[g_nanon].addr = (uintptr_t)addr; g_anon[g_nanon].len = len; g_nanon++; }
+    if (g_nanon < MAX_ANON) {
+        g_anon[g_nanon].addr = (uintptr_t)addr;
+        g_anon[g_nanon].len = len;
+        g_anon[g_nanon++].rw_site = rw_site;
+    }
     pthread_mutex_unlock(&g_anon_lock);
+}
+
+/* LuaJIT's heap allocator hints at the end of its previous data allocation.
+ * A heap that happens to land near code must stay writable during GC. */
+static bool anon_continuation(const void *hint, const void *site)
+{
+    if (!site) return false;
+    bool found = false;
+    pthread_mutex_lock(&g_anon_lock);
+    for (int i = g_nanon - 1; i >= 0; --i) {
+        if (g_anon[i].rw_site == site && (uintptr_t)hint - g_anon[i].addr == g_anon[i].len) {
+            found = true;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_anon_lock);
+    return found;
 }
 
 /* Mimalloc reserves a large anonymous range and munmaps the unused ends to align. Keep the list matching that. */
@@ -1238,7 +1270,11 @@ static void anon_remove(uintptr_t addr, size_t len)
         uintptr_t right_a = end < e ? end : e, right = e > right_a ? e - right_a : 0;
         if (left) {
             g_anon[i].len = left;
-            if (right && g_nanon < MAX_ANON) { g_anon[g_nanon].addr = right_a; g_anon[g_nanon].len = right; g_nanon++; }
+            if (right && g_nanon < MAX_ANON) {
+                g_anon[g_nanon].addr = right_a;
+                g_anon[g_nanon].len = right;
+                g_anon[g_nanon++].rw_site = g_anon[i].rw_site;
+            }
         } else if (right) {
             g_anon[i].addr = right_a; g_anon[i].len = right;
         } else {
@@ -1540,8 +1576,12 @@ static void *b_mmap(void *addr, size_t len, int prot, int flags, int fd, long of
      * own code with a hint, writes the machine code, then makes it executable with mprotect -- which on a phone "succeeds" and
      * then faults. An anonymous, code-sized, writable mapping hinted near the region comes from the region instead: its stores
      * go through the writable view (code-write emulation), and mprotect there is a yes. TL_PHONE_JIT=1 does this on a Mac too. */
-    if (addr && !(prot & PROT_EXEC) && (prot & PROT_WRITE) && (flags & 0x20) && !(flags & 0x10) && len <= (32u << 20)
-        && tl_codewrite_enabled() && phone_jit() && tl_xmem_near(addr, 256u << 20)) {
+    const void *rw_site = prot == (PROT_READ | PROT_WRITE) && flags == 0x22 ? __builtin_return_address(0) : NULL;
+    bool near_code = addr && !(prot & PROT_EXEC) && (prot & PROT_WRITE) && (flags & 0x20) && !(flags & 0x10) && len <= (32u << 20)
+        && tl_codewrite_enabled() && phone_jit() && tl_xmem_near(addr, 256u << 20);
+    if (near_code && anon_continuation(addr, rw_site)) {
+        tl_note_once("a heap extending a writable mapping near code stays writable");
+    } else if (near_code) {
         uint8_t *rx, *rw;
         size_t n = (len + TL_XMEM_PAGE - 1) & ~(size_t)(TL_XMEM_PAGE - 1);
         if (tl_xmem_alloc(n, &rx, &rw)) {
@@ -1583,7 +1623,7 @@ static void *b_mmap(void *addr, size_t len, int prot, int flags, int fd, long of
         TL_ERRNO_BEGIN(); munmap(r, len); TL_ERRNO_END();
         tl_set_guest_errno(13); r = MAP_FAILED;
     }
-    if (r != MAP_FAILED && (flags & 0x20)) anon_add(r, len);
+    if (r != MAP_FAILED && (flags & 0x20)) anon_add(r, len, rw_site);
     mm_trace("mmap", r, len, prot, flags);
     if (r == MAP_FAILED) tl_log_line("mm: mmap FAILED len=%#zx prot=%d flags=%#x errno=%d", len, prot, flags, errno);
     return r;
@@ -1630,7 +1670,18 @@ static int b_mprotect(void *a, size_t l, int prot)
 {
     /* Code a hooking library is about to patch: its permissions stay as they are, and its stores are carried out through
      * the writable view as they fault (husk-tl-codewrite.c). */
-    if (tl_codewrite_enabled() && tl_xmem_contains(a)) { mm_trace("mprotect", a, l, prot, 0); return 0; }
+    if (tl_codewrite_enabled() && tl_xmem_contains(a)) {
+        if (!tl_xmem_is_rx(a) && l && l <= UINTPTR_MAX - (uintptr_t)a) {
+            tl_lib *lib = tl_ld_lib_of(a);
+            if (lib && tl_ld_lib_of((uint8_t *)a + l - 1) == lib) {
+                bool ok = tl_xmem_set_guest_exec(a, l, (prot & PROT_EXEC) != 0);
+                const char *name = strrchr(tl_ld_lib_name(lib), '/');
+                tl_log_line("mm: guest alias %s %p len=%zu prot=%d tracked=%d", name ? name + 1 : tl_ld_lib_name(lib), a, l, prot, ok);
+            }
+        }
+        mm_trace("mprotect", a, l, prot, 0);
+        return 0;
+    }
     /* An imported AOT dylib is signed r-x; the guest asking to write its RELRO or patch a constructor is told yes, and
      * stores go to the writable copies (husk-tl-codewrite). */
     if (tl_ld_aot_contains(a)) { mm_trace("mprotect", a, l, prot, 0); return 0; }
@@ -1692,7 +1743,7 @@ static void *b_mremap(void *old, size_t olds, size_t news, int flags, void *newa
     (void)flags; (void)newaddr;
     void *n = mmap(NULL, news, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
     if (n == MAP_FAILED) { tl_set_guest_errno(12); return (void *)-1; }
-    anon_add(n, news);
+    anon_add(n, news, NULL);
     memcpy(n, old, olds < news ? olds : news);
     munmap(old, olds);
     anon_remove((uintptr_t)old, olds);

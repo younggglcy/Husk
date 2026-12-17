@@ -13,13 +13,47 @@ bool tl_bionic_is_system_lib(const char *name) { (void)name; return false; }
 const char *husk_aosp_package(void) { return "org.example.game"; }
 void tl_log_line(const char *fmt, ...) { (void)fmt; }
 const tl_zip *tl_ld_apk_for_path(const char *p) { return !strcmp(p, "/linked.apk") ? &linker_zip : NULL; }
-const char *tl_ld_lib_apk(const char *name, const char **dir) { (void)name; (void)dir; return NULL; }
+const char *tl_ld_lib_apk(const char *name, const char **dir)
+{
+    if (strcmp(name, "libgame.so")) return NULL;
+    *dir = "lib/arm64-v8a/";
+    return "/linked.apk";
+}
+
+static void check_stdio_library(void)
+{
+    const tl_zip_entry *e = tl_zip_find(&linker_zip, "lib/arm64-v8a/libgame.so");
+    if (!e) return;
+    char root[] = "/tmp/husk-stdio.XXXXXX", buf[1024], stub[1024];
+    assert(mkdtemp(root));
+    tl_set_data_dir(root);
+    tl_prepare_native_lib_dir("arm64");
+    snprintf(stub, sizeof(stub), "%s/libgame.so", tl_native_lib_dir());
+    const char *name = "/data/data/org.example.game/lib/arm64/libgame.so";
+    int fd = open(stub, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    assert(fd >= 0 && close(fd) == 0);
+    assert(!strcmp(tl_stdio_path(name, "wb", buf, sizeof(buf)), stub));
+    const char *path = tl_stdio_path(name, "rb", buf, sizeof(buf));
+    assert(path && strcmp(path, stub));
+    FILE *f = fopen(path, "rb");
+    char magic[4];
+    assert(f && fread(magic, 1, 4, f) == 4 && !memcmp(magic, "\177ELF", 4));
+    assert(!fseek(f, 0, SEEK_END) && (uint64_t)ftell(f) == e->usize);
+    assert(!fclose(f));
+    assert(!unlink(path) && !unlink(stub) && !rmdir(tl_native_lib_dir()));
+    snprintf(buf, sizeof(buf), "%s/lib", root);
+    assert(!rmdir(buf));
+    snprintf(buf, sizeof(buf), "%s/.jar-cache", root);
+    assert(!rmdir(buf) && !rmdir(root));
+    tl_set_data_dir(NULL);
+}
 
 static void check_jar(const char *path)
 {
     assert(tl_zip_open(&linker_zip, path, NULL, 0));
     tl_zip_unmap(&linker_zip);
     assert(linker_zip.count);
+    check_stdio_library();
     const tl_zip_entry *e = &linker_zip.entries[0];
     uint64_t offset;
     assert(tl_zip_data_offset(&linker_zip, e, &offset));

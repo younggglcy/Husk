@@ -11,6 +11,13 @@ for name in jni_oom readdir maps bitmap_array scene; do
     "$out/$name" "$@"
     echo "$name passed"
 done
+if [ "$(uname -m)" = arm64 ]; then
+    clang -O1 -g -Isrc/translation-layer-next -Isrc/translation-layer -Isrc \
+        tests/translation-layer/guest_exec_test.c src/translation-layer-next/husk-tl-xmem.c \
+        src/translation-layer-next/husk-tl-codewrite.c -o "$out/guest_exec"
+    "$out/guest_exec"
+    echo "guest_exec passed"
+fi
 if [ "$#" -gt 0 ]; then
     clang -O1 -g -fsanitize=address,undefined -Isrc/translation-layer \
         tests/translation-layer/zip_read_test.c src/translation-layer/husk-tl-zip.c \
