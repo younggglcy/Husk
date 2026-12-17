@@ -11,6 +11,10 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+enum { TL_WEB_MAX_VIEWS = 16 };
+typedef struct { int x, y, w, h; } tl_web_rect;
+int tl_web_visible_rects(tl_web_rect rects[TL_WEB_MAX_VIEWS]);
+
 typedef struct tl_javaapp_config {
     const char *apk_path;
     const char *data_dir;            /* the app's private folder */

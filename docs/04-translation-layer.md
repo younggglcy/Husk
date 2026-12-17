@@ -312,3 +312,11 @@ Pinyin keyboard, type `ni` and select `你` in a field that accepts Chinese.
 The Android editor should receive `你` once, with no intermediate Latin
 letters. Backspace during composition edits the pending text. After a commit,
 backspace and Return go to the Android input connection.
+
+### WebViews over a game
+
+Husk hosts WKWebView below the Metal layer. After drawing the game, the
+renderer clears each visible WebView rectangle to transparent before drawing
+the Android UI. This keeps menus above the page and the rest of the game
+visible around it. Android supplies top-left pixel coordinates. The GL
+scissor uses the bottom-left origin of the surface.

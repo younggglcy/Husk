@@ -528,7 +528,6 @@ dvm_native_fn tl_sensors_native(const char *name, const char *sig);
 dvm_native_fn tl_sqlite_native(const char *name, const char *sig);
 dvm_native_fn tl_media_native(const char *name, const char *sig);
 dvm_native_fn tl_web_native(const char *name, const char *sig);
-bool tl_web_any_visible(void);
 dvm_native_fn dvm_android_native(const char *cls, const char *name, const char *sig)
 {
     if (!strcmp(cls, "husk/Sqlite")) return tl_sqlite_native(name, sig);
@@ -891,7 +890,26 @@ void tl_javaapp_app_pixels(const void *px, int w, int h)
     pthread_mutex_unlock(&E2.lk);
 }
 static uint64_t app_frame_seq(void) { pthread_mutex_lock(&E2.lk); uint64_t q = E2.seq; pthread_mutex_unlock(&E2.lk); return q; }
-static bool app_frame_on(void) { pthread_mutex_lock(&E2.lk); bool q = E2.on; pthread_mutex_unlock(&E2.lk); return q; }
+
+static void clear_web_views(int height)
+{
+    tl_web_rect rects[TL_WEB_MAX_VIEWS];
+    int n = tl_web_visible_rects(rects);
+    if (!n) return;
+    void (*enable)(uint32_t) = gl_fn("glEnable");
+    void (*disable)(uint32_t) = gl_fn("glDisable");
+    void (*scissor)(int, int, int, int) = gl_fn("glScissor");
+    void (*clearColor)(float, float, float, float) = gl_fn("glClearColor");
+    void (*clear)(uint32_t) = gl_fn("glClear");
+    enable(0x0C11);
+    clearColor(0, 0, 0, 0);
+    for (int i = 0; i < n; i++) {
+        tl_web_rect r = rects[i];
+        scissor(r.x, height - r.y - r.h, r.w, r.h);
+        clear(0x4000);
+    }
+    disable(0x0C11);
+}
 
 /*
  * The render thread: one EGL surface on the app's screen, and on it, each frame, what the app's GLSurfaceView renderer draws (in
@@ -1008,8 +1026,9 @@ static void *gl_main(void *arg)
         app_seq = q;
         if (drew || fresh || app_fresh) {
             makeCurrent(dpy, surf, surf, ui);
-            if (!app) { clearColor(0, 0, 0, tl_web_any_visible() && !app_frame_on() ? 0 : 1); clear(0x4000); }     /* web views show through from under the screen */
+            if (!app) { clearColor(0, 0, 0, 1); clear(0x4000); }
             if (!app) app_frame_draw(&appov, &appup, A.cfg.width, A.cfg.height);
+            clear_web_views(A.cfg.height);
             if (tl_ui_has_frame()) ov_draw(&ov, A.cfg.width, A.cfg.height);
             swapBuffers(dpy, surf);
             atomic_fetch_add(&A.frames, 1);

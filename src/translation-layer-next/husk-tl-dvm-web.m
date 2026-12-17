@@ -65,8 +65,8 @@ static __weak HView *g_screen;    /* the app's GL view */
 static HView *g_container;
 static float g_scale = 1;         /* surface pixels per point */
 static pthread_mutex_t g_hit_lock = PTHREAD_MUTEX_INITIALIZER;
-typedef struct { int id; bool visible, touchable; float x, y, w, h; } hit_rect;   /* points */
-static hit_rect g_hits[16];
+typedef struct { int id; bool visible, touchable; float x, y, w, h; tl_web_rect pixels; } hit_rect;
+static hit_rect g_hits[TL_WEB_MAX_VIEWS];
 static int g_nhits;
 
 #if !TARGET_OS_IPHONE
@@ -394,13 +394,13 @@ static void on_main(dispatch_block_t b) { dispatch_async(dispatch_get_main_queue
 static void dispatch_sync_main_safe(dispatch_block_t b) { if ([NSThread isMainThread]) b(); else dispatch_async(dispatch_get_main_queue(), b); }
 static HuskWeb *view_of(int wid) { return g_views[@(wid)]; }
 
-static void update_hits(int wid, bool visible, bool touchable, CGRect r)
+static void update_hits(int wid, bool visible, bool touchable, CGRect r, tl_web_rect pixels)
 {
     pthread_mutex_lock(&g_hit_lock);
     int i = 0;
     while (i < g_nhits && g_hits[i].id != wid) i++;
-    if (i == g_nhits && g_nhits < 16) g_nhits++;
-    if (i < 16) g_hits[i] = (hit_rect){ wid, visible, touchable, (float)r.origin.x, (float)r.origin.y, (float)r.size.width, (float)r.size.height };
+    if (i == g_nhits && g_nhits < TL_WEB_MAX_VIEWS) g_nhits++;
+    if (i < TL_WEB_MAX_VIEWS) g_hits[i] = (hit_rect){ wid, visible, touchable, (float)r.origin.x, (float)r.origin.y, (float)r.size.width, (float)r.size.height, pixels };
     int n = 0;
     for (int k = 0; k < g_nhits; k++) if (g_hits[k].visible) n++;
     pthread_mutex_unlock(&g_hit_lock);
@@ -444,8 +444,9 @@ NAT(W_frame)
     (void)self; (void)ret;
     int wid = a[0].i;
     bool vis = a[5].i != 0, touchable = a[6].i != 0;
-    CGRect r = CGRectMake(a[1].i / g_scale, a[2].i / g_scale, a[3].i / g_scale, a[4].i / g_scale);
-    update_hits(wid, vis, touchable, r);
+    tl_web_rect pixels = { a[1].i, a[2].i, a[3].i, a[4].i };
+    CGRect r = CGRectMake(pixels.x / g_scale, pixels.y / g_scale, pixels.w / g_scale, pixels.h / g_scale);
+    update_hits(wid, vis, touchable, r, pixels);
     on_main(^{
         HuskWeb *h = view_of(wid);
         if (!h) return;
@@ -801,7 +802,16 @@ bool tl_web_hit(float x, float y)
     return hit;
 }
 
-bool tl_web_any_visible(void) { return atomic_load(&g_visible_webs) > 0; }
+int tl_web_visible_rects(tl_web_rect rects[TL_WEB_MAX_VIEWS])
+{
+    if (!atomic_load(&g_visible_webs)) return 0;
+    int n = 0;
+    pthread_mutex_lock(&g_hit_lock);
+    for (int i = 0; i < g_nhits; i++)
+        if (g_hits[i].visible) rects[n++] = g_hits[i].pixels;
+    pthread_mutex_unlock(&g_hit_lock);
+    return n;
+}
 
 #if !TARGET_OS_IPHONE
 /* The harness: a run loop on the main thread for WebKit, taps as clicks, and the web views' pixels for screenshots. */
