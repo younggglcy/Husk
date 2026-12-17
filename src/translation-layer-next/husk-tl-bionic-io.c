@@ -63,6 +63,7 @@ const char *tl_ld_main_apk(void);
  */
 static char g_data_dir[512];
 static char g_native_lib_dir[544] = "/tmp/lib";
+static char g_data_alias[320];
 /* New files a game never finished, because Husk was ended while it wrote them (tl_atomic_open): the old files beside them are whole. */
 static void drop_unfinished(const char *dir, int depth)
 {
@@ -81,6 +82,7 @@ static void drop_unfinished(const char *dir, int depth)
 }
 void tl_set_data_dir(const char *dir)
 {
+    g_data_alias[0] = 0;
     snprintf(g_data_dir, sizeof(g_data_dir), "%s", dir ? dir : "");
     snprintf(g_native_lib_dir, sizeof(g_native_lib_dir), "%s/lib", g_data_dir[0] ? g_data_dir : "/tmp");
     if (g_data_dir[0]) drop_unfinished(g_data_dir, 0);
@@ -91,12 +93,18 @@ const char *tl_native_lib_dir(void) { return g_native_lib_dir; }
 void tl_prepare_native_lib_dir(const char *isa)
 {
     mkdir(g_native_lib_dir, 0755);
-    if (!isa) return;
-    char path[sizeof(g_native_lib_dir)];
-    snprintf(path, sizeof(path), "%s/lib/%s", tl_data_dir(), isa);
-    struct stat st;
-    if (mkdir(path, 0755) == 0 || (errno == EEXIST && lstat(path, &st) == 0 && S_ISDIR(st.st_mode)))
-        snprintf(g_native_lib_dir, sizeof(g_native_lib_dir), "%s", path);
+    if (isa) {
+        char path[sizeof(g_native_lib_dir)];
+        snprintf(path, sizeof(path), "%s/lib/%s", tl_data_dir(), isa);
+        struct stat st;
+        if (mkdir(path, 0755) == 0 || (errno == EEXIST && lstat(path, &st) == 0 && S_ISDIR(st.st_mode)))
+            snprintf(g_native_lib_dir, sizeof(g_native_lib_dir), "%s", path);
+    }
+    const char *pkg = husk_aosp_package();
+    if (pkg && *pkg && !strchr(pkg, '/')) {
+        int len = snprintf(g_data_alias, sizeof(g_data_alias), "/data/data/%s", pkg);
+        if (len < 0 || (size_t)len >= sizeof(g_data_alias)) g_data_alias[0] = 0;
+    }
 }
 
 /* A file holding `content`, already unlinked. Where it can be made depends on the host: iOS gives an app no /tmp. */
@@ -146,8 +154,7 @@ static const char *synth_content(const char *path, char *buf, size_t n)
         return buf;
     }
     if (!strcmp(path, "/proc/self/maps") || (!strncmp(path, "/proc/", 6) && strstr(path, "/maps") && !strcmp(strstr(path, "/maps"), "/maps"))) {
-        size_t tl_ld_maps(char *buf, size_t n, const char *libdir);
-        tl_ld_maps(buf, n, tl_native_lib_dir());
+        tl_ld_maps(buf, n, tl_native_lib_dir(), tl_data_dir(), g_data_alias);
         return buf;
     }
     if (!strcmp(path, "/proc/self/status")) {
@@ -440,6 +447,9 @@ static const char *lib_leaf(const char *path, const char *data)
 static bool lib_standin(const char *p, jar_entry *out)
 {
     const char *dd = tl_data_dir();
+    char real[1024];
+    if (lib_leaf(p, g_data_alias) && strlen(p) < sizeof(real) - strlen(dd))
+        p = tl_path_resolve(p, real, sizeof(real));
     /* iOS names the app's container both /var/mobile/... and /private/var/mobile/... (realpath, Qt's plugin scan): either is it */
     if (dd && !strncmp(p, "/private/var/", 13) && !strncmp(dd, "/var/", 5)) p += 8;
     else if (dd && !strncmp(p, "/var/", 5) && !strncmp(dd, "/private/var/", 13)) dd += 8;
@@ -2024,7 +2034,23 @@ static long linux_syscall_impl(long a0, long a1, long a2, long a3, long a4, long
     case 64: { long r = write((int)a0, (const void *)a1, (size_t)a2); return r < 0 ? -tl_errno_to_guest(errno) : r; }
     case 113: { int r = clock_gettime(clock_to_darwin((int)a0), (struct timespec *)a1); return r < 0 ? -tl_errno_to_guest(errno) : 0; }
     case 169: return b_gettimeofday((int64_t *)a0, (void *)a1);
-    case 93: case 94: tl_log_line("bionic: exit(%ld) by raw system call", a0); exit((int)a0);
+    case 93:
+        tl_log_line("bionic: thread exit(%ld) by raw system call", a0);
+        pthread_exit(NULL);
+    case 94: {
+        void *frames[12];
+        int count = backtrace(frames, 12);
+        for (int i = 0; i < count; i++) {
+            const char *lib = tl_ld_lib_name(tl_ld_lib_of(frames[i]));
+            if (lib) {
+                tl_log_line("bionic: exit caller %s", strrchr(lib, '/') ? strrchr(lib, '/') + 1 : lib);
+                break;
+            }
+        }
+        tl_log_line("bionic: exit_group(%ld) by raw system call", a0);
+        if (tl_guest_exit_hook) tl_guest_exit_hook((int)a0);
+        exit((int)a0);
+    }
     case 278: arc4random_buf((void *)a0, (size_t)a1); return a1;                        /* getrandom */
     case 283: return 0;                                                                 /* membarrier */
     case 134: case 135: return 0;                                                       /* rt_sigaction, rt_sigprocmask: accepted */

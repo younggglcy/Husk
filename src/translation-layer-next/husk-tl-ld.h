@@ -57,6 +57,7 @@ void tl_ld_interpose(const char *name, void *fn);
 bool tl_ld_has_lib(const char *name);
 bool tl_ld_is_arm32(const tl_lib *lib);
 const char *tl_ld_apk_isa(void);
+size_t tl_ld_maps(char *buf, size_t n, const char *libdir, const char *data, const char *alias);
 const char *tl_ld_lib_apk(const char *name, const char **dir);
 int tl_ld_apk_libs(void (*cb)(const char *name, uint64_t size, void *user), void *user);
 

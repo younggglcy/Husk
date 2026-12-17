@@ -16,6 +16,25 @@ in `ApplicationInfo.nativeLibraryDir` and the library paths in
 Apps without ARM libraries keep the plain `lib` directory. A library stub
 resolves to the matching ABI entry in the APK that supplies it.
 
+For a Java app, both `/proc/self/maps` and `/proc/<pid>/maps` list
+libraries loaded from the APK under `/data/data/<package>/lib/<isa>`.
+Libraries loaded by path within the app data directory keep their
+relative paths under the same package prefix. These names resolve
+through the existing app data mapping. Runtime libraries and mapping
+addresses remain unchanged.
+The loader keeps full source paths up to the host path limit so the
+filename remains available for lookups in long iOS container paths.
+
+Raw ARM64 Linux `exit` ends the calling thread. `exit_group` follows
+the same guest shutdown path as libc `exit()` when a host is present.
+The zlib bridge also exports `get_crc_table` from the host library.
+
+Known limitation on iOS with the GH plugin (1.6.25): the plugin
+detects the game library and successfully registers its native code,
+then `libacc.so` requests `exit_group(0)`. The host marks the guest as
+ended while its GL thread may still present frames. A stored speed
+setting does not establish a change to the game clock.
+
 For a DEX opened at run time, `System.loadLibrary` asks the caller's class
 loader for a path. On first load an explicit file takes precedence over an
 APK entry of the same name. The linker still reuses already loaded libraries

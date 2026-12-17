@@ -62,7 +62,7 @@ enum {
 #define MAX_DEPS 48
 
 struct tl_lib {
-    char name[96];                 /* as asked for */
+    char name[PATH_MAX];           /* as asked for */
     char soname[96];
     uint8_t *rx, *rw;              /* image: address of base_vaddr, in each view */
     uint64_t base_vaddr;
@@ -117,6 +117,7 @@ struct tl_lib {
     uint32_t n_unresolved;
     size_t n_reloc_code;           /* imported: relocations that name a code page, which a dylib maps read-only, so were not applied */
     bool system;                   /* from the runtime's own folders (an APEX's lib64), not the app: what it needs comes from there too */
+    bool from_apk;
     bool aot;                      /* imported from a dylib made ahead of time (tl_ld_aot_build): its code is already rewritten and read-only */
     bool arm32;                    /* ELF32 ARM, translated to AArch64 (husk-tl-arm32.c) */
 };
@@ -778,17 +779,34 @@ void *tl_ld_map_code(const char *path, uint64_t off, size_t len, void *at)
 
 /* /proc/self/maps as the app's code sees it: each library it loaded, at its address, under the path it was loaded by (Unity and
  * IL2CPP find their own library there; crash reporters list them). */
-size_t tl_ld_maps(char *buf, size_t n, const char *libdir)
+size_t tl_ld_maps(char *buf, size_t n, const char *libdir, const char *data, const char *alias)
 {
     size_t k = 0;
+    size_t prefix = strlen(data);
     if (n) buf[0] = 0;
     pthread_mutex_lock(&G.lock);
-    for (int i = 0; i < nlibs_acq() && k + 200 < n; i++) {
+    for (int i = 0; i < nlibs_acq() && k < n; i++) {
         tl_lib *L = G.libs[i];
         if (L->state < 2) continue;
         uintptr_t lo = (uintptr_t)L->rx, hi = lo + L->npages * PAGE;
-        k += (size_t)snprintf(buf + k, n - k, "%lx-%lx r-xp 00000000 fd:00 %d %s/%s\n", (unsigned long)lo, (unsigned long)hi, 4000 + i,
-                              libdir, L->soname[0] ? L->soname : base_name(L->name));
+        const char *dir = libdir, *suffix = "";
+        const char *leaf = L->soname[0] ? L->soname : base_name(L->name);
+        if (alias[0] && !L->system) {
+            const char *path = L->name;
+            if (!strncmp(data, "/var/", 5) && !strncmp(path, "/private/var/", 13)) path += 8;
+            if (L->from_apk && !strncmp(libdir, data, prefix) && libdir[prefix] == '/') {
+                dir = alias;
+                suffix = libdir + prefix;
+                leaf = base_name(path);
+            } else if (!strncmp(path, data, prefix) && path[prefix] == '/') {
+                dir = alias;
+                leaf = path + prefix + 1;
+            }
+        }
+        int written = snprintf(buf + k, n - k, "%lx-%lx r-xp 00000000 fd:00 %d %s%s/%s\n",
+                               (unsigned long)lo, (unsigned long)hi, 4000 + i, dir, suffix, leaf);
+        if (written < 0 || (size_t)written >= n - k) { buf[k] = 0; break; }
+        k += (size_t)written;
     }
     pthread_mutex_unlock(&G.lock);
     return k;
@@ -2642,7 +2660,7 @@ static tl_lib *map_library(const char *name, uint8_t *file, size_t flen)
             if (d[i].d_tag == DT_SONAME_) snprintf(L->soname, sizeof(L->soname), "%s", (const char *)at(L, L->strtab) + d[i].d_val);
         }
     }
-    if (!L->soname[0]) snprintf(L->soname, sizeof(L->soname), "%s", name);
+    if (!L->soname[0]) snprintf(L->soname, sizeof(L->soname), "%s", base_name(name));
     if (imported) {
         L->rela_src = copy_table(L, file, flen, L->rela, L->relasz);
         L->jmprel_src = copy_table(L, file, flen, L->jmprel, L->pltrelsz);
@@ -2989,7 +3007,7 @@ static tl_lib *load_locked(const char *name, int depth, bool system)
     if (depth > 32) { tl_log_line("ld: dependency chain too deep at %s", name); return NULL; }
 
     uint8_t *file; size_t flen;
-    bool got = false;
+    bool got = false, from_apk = false;
     if (!system) {
         /* An explicit path from a class loader can name a different version
            of a library bundled in the base APK. Empty stubs fall through. */
@@ -3000,7 +3018,7 @@ static tl_lib *load_locked(const char *name, int depth, bool system)
             char dir[1024]; snprintf(dir, sizeof(dir), "%s", name);
             char *sl = strrchr(dir, '/'); if (sl && sl != dir) { *sl = 0; add_search_dir(dir, true); }
         }
-        if (!got) got = fetch_from_apks(base_name(name), &file, &flen);
+        if (!got) from_apk = got = fetch_from_apks(base_name(name), &file, &flen);
         if (!got) got = fetch_from_dirs(name, true, &file, &flen);
         if (!got && (L = find_loaded_ns(name, NS_SYSTEM))) return L;
     }
@@ -3025,6 +3043,7 @@ static tl_lib *load_locked(const char *name, int depth, bool system)
     free(file);
     if (!L) return NULL;
     L->system = system;
+    L->from_apk = from_apk;
 
     /* Dependencies first, so everything this library binds against exists. */
     for (int i = 0; i < L->nneeded; i++) {

@@ -8,6 +8,10 @@ void tl_set_guest_errno(int e) { guest_errno = e; }
 int tl_errno_to_guest(int e) { return e; }
 
 static tl_zip linker_zip;
+const char *tl_ld_main_apk(void) { return NULL; }
+bool tl_bionic_is_system_lib(const char *name) { (void)name; return false; }
+const char *husk_aosp_package(void) { return "org.example.game"; }
+void tl_log_line(const char *fmt, ...) { (void)fmt; }
 const tl_zip *tl_ld_apk_for_path(const char *p) { return !strcmp(p, "/linked.apk") ? &linker_zip : NULL; }
 const char *tl_ld_lib_apk(const char *name, const char **dir) { (void)name; (void)dir; return NULL; }
 
@@ -50,8 +54,29 @@ static void check_relocated_paths(void)
     }
 }
 
+static void check_lib_alias(void)
+{
+    char root[] = "/tmp/husk-libs.XXXXXX", buf[1024], expected[1024];
+    assert(mkdtemp(root));
+    const char *abis[] = {"arm64", "arm", NULL};
+    for (int i = 0; i < 3; i++) {
+        tl_set_data_dir(root);
+        assert(!g_data_alias[0]);
+        tl_prepare_native_lib_dir(abis[i]);
+        snprintf(expected, sizeof(expected), "/data/data/org.example.game/lib%s%s", abis[i] ? "/" : "", abis[i] ?: "");
+        assert(!strcmp(g_data_alias, "/data/data/org.example.game"));
+        strcat(expected, "/libgame.so");
+        assert(tl_path_resolve(expected, buf, sizeof(buf)) == buf);
+        assert(!strcmp(lib_leaf(buf, root), "libgame.so"));
+        assert(!rmdir(tl_native_lib_dir()));
+    }
+    assert(!rmdir(root));
+    tl_set_data_dir(NULL);
+}
+
 int main(int argc, char **argv)
 {
+    check_lib_alias();
     check_relocated_paths();
     assert(!strcmp(lib_leaf("/app/lib/arm64/liba.so", "/app"), "liba.so"));
     assert(!strcmp(lib_leaf("/app/lib/arm/libb.so", "/app"), "libb.so"));
